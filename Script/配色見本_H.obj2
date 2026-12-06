@@ -1,0 +1,165 @@
+-- HexBrowns Non-Commercial License 1.0
+--
+-- Copyright (c) 2026 HexBrowns
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy of this
+-- software and associated documentation files (the "Software"), to use, copy, modify,
+-- merge, publish and distribute the Software, as long as the Software and modified
+-- versions of it are not commercialized.
+--
+-- Commercializing means selling the Software or a modified version of it, or bundling
+-- it with a paid product or service.
+--
+-- Using the Software to produce videos, images and other works is permitted, including
+-- works for which the user receives payment or revenue.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+-- INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+-- PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+-- HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-- OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+-- SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--information:配色見本_H v1.00.1 by HexBrowns
+--label:HexScript
+--object
+--select@harmony:調和の型=2,単色=0,類似色=1,補色=2,分裂補色=3,三色配色=4,長方形=5,四色配色=6
+--color@base_color:基準色,nil
+-- 基準色の未指定は橙（0xff6a00）
+--track@hue_offset:色相の回転(°),-180,180,0,0.1
+--track@tone_count:明るさの段数,1,7,3,1
+--track@tone_range:明るさの幅(%),0,100,40,0.1
+--select@layout:並べ方=0,帯=0,円環=1
+--track@chip_size:見本の大きさ,20,2000,200,1
+--track@gap:間隔,0,200,10,1
+--select@color_space:色相の測り方=7,Oklch=7,HSV=3
+-- 調和の型（@調和に寄せる@配色_H と同じ型・同じ基準色・同じ回転）に沿った色の見本を描く。ほかのオブジェクトの色指定の手本にする。
+-- 帯: 型の色を横に並べ、明るさの段を縦に重ねる（上が明るい）。円環: 型の色相の位置（基準色が上・時計回り）に色を置き、明るさの段を外側へ重ねる（内側が明るい）。
+-- 見本の色: Oklch は C = 0.12・L = 0.7 を中心に、段ごとに L を動かす（sRGB に収まらない色は彩度を詰める）。HSV は S = 0.6・V = 0.85 を中心に V を動かす。
+-- 明るさの幅(%): 段の L（HSV は V）の広がりの全幅（100% で 1.0）。段が 1 つのときは中心の明るさ。
+-- 大きさ: 外枠が 16384 を超える、または cache・tempbuffer の 1600 万ドットの枠（15,000,000 ドットまで使う）に収まらないときは、見本と間隔を同じ割合で縮める。
+-- 型の表は @調和に寄せる@配色_H と同じ（正本は両方に同じ内容で持つ。直すときは両方）。
+-- 机上検証: AI/scripts/配色_H/verify_harmony.py
+
+local cs = require("EffectUtils_ColorSpace")
+
+-- 調和の型（基準色の色相を 0° とした色相の差）。正本は @配色_H.anm2 と同じ内容で持つ
+local HARMONY = {
+  [0] = { 0 },
+  [1] = { -30, 0, 30 },
+  [2] = { 0, 180 },
+  [3] = { 0, 150, 210 },
+  [4] = { 0, 120, 240 },
+  [5] = { 0, 60, 180, 240 },
+  [6] = { 0, 90, 180, 270 },
+}
+
+local function frac(x)
+  return x - math.floor(x)
+end
+
+local sp = (color_space < 5) and 3 or 7
+local steps = HARMONY[math.floor((tonumber(harmony) or 2) + 0.5)] or HARMONY[2]
+local n = #steps
+
+-- 型の色相の列（0〜1 周）。基準色が灰色（色相が定まらない）のときは基準の色相を 0 にする
+local h0
+do
+  local r, g, b = cs.unpack(base_color or 0xff6a00)
+  local y0, z0
+  h0, y0, z0 = cs.to_space(r, g, b, sp)
+  if cs.no_hue(y0, z0, sp) then h0 = 0 end
+end
+local hues = {}
+for i = 1, n do
+  hues[i] = frac(h0 + (steps[i] + hue_offset) / 360)
+end
+
+local tc = math.max(1, math.min(7, math.floor(tone_count + 0.5)))
+local half_w = tone_range / 100 * 0.5
+
+-- 段 r（0 が最も明るい）の色（0xRRGGBB）
+local function chip_color(i, r)
+  local d = 0
+  if tc > 1 then d = half_w * (1 - 2 * r / (tc - 1)) end
+  local x, y, z
+  if sp == 7 then
+    x, y, z = hues[i], 0.12, 0.7 + d
+  else
+    x, y, z = hues[i], 0.6, math.max(0.1, math.min(1, 0.85 + d))
+  end
+  return cs.pack(cs.from_space(x, y, z, sp))
+end
+
+-- 配置（中心を原点にした各見本の中心座標と外枠）。縮尺 s は chip と gap にだけ掛ける
+local SQ2 = math.sqrt(2)
+local function layout_all(chip, gp)
+  local pos = {}
+  local W, H
+  if layout == 1 then
+    -- 円環。隣どうしの角度の差の最小値から半径を決める。正方形どうしが重ならないよう、中心間の距離は (chip+gap) の √2 倍以上にする
+    local ang = {}
+    for i = 1, n do ang[i] = (steps[i] + hue_offset) % 360 end
+    table.sort(ang)
+    local dmin = 360
+    if n > 1 then
+      for i = 1, n do
+        local nxt = (i < n) and ang[i + 1] or (ang[1] + 360)
+        dmin = math.min(dmin, nxt - ang[i])
+      end
+    end
+    local step = (chip + gp) * SQ2
+    local r0 = 0
+    if n > 1 and dmin > 0 then
+      r0 = step / (2 * math.sin(math.min(dmin, 180) * math.pi / 360))
+    end
+    local rmax = r0 + (tc - 1) * step
+    W = math.ceil(2 * (rmax + chip / 2))
+    H = W
+    for i = 1, n do
+      local th = (steps[i] + hue_offset) * math.pi / 180
+      for r = 0, tc - 1 do
+        local rad = r0 + r * step
+        pos[#pos + 1] = { i = i, r = r, x = math.floor(rad * math.sin(th) + 0.5), y = math.floor(-rad * math.cos(th) + 0.5) }
+      end
+    end
+  else
+    -- 帯。型の色を横に、明るさの段を縦に（上が明るい）
+    W = math.ceil(n * chip + (n - 1) * gp)
+    H = math.ceil(tc * chip + (tc - 1) * gp)
+    for i = 1, n do
+      for r = 0, tc - 1 do
+        pos[#pos + 1] = {
+          i = i, r = r,
+          x = math.floor(-W / 2 + chip / 2 + (i - 1) * (chip + gp) + 0.5),
+          y = math.floor(-H / 2 + chip / 2 + r * (chip + gp) + 0.5),
+        }
+      end
+    end
+  end
+  return pos, W, H
+end
+
+local chip, gp = chip_size, gap
+local pos, W, H = layout_all(chip, gp)
+-- 16384 と 1600 万ドットの枠に収める
+local scale = math.min(1, 16384 / math.max(W, H), math.sqrt(15000000 / (W * H)))
+if scale < 1 then
+  -- 見本は整数の大きさにするので、丸めた結果が枠を超えたら少しずつ縮める
+  for _ = 1, 100 do
+    chip, gp = math.max(1, math.floor(chip_size * scale)), gap * scale
+    pos, W, H = layout_all(chip, gp)
+    if (W <= 16384 and H <= 16384 and W * H <= 15000000) or chip <= 1 then break end
+    scale = scale * 0.98
+  end
+end
+
+obj.setoption("drawtarget", "tempbuffer", W, H)
+for k = 1, #pos do
+  local p = pos[k]
+  obj.load("figure", "四角形", chip_color(p.i, p.r), chip)
+  obj.draw(p.x, p.y, 0, 1, 1)
+end
+obj.setoption("drawtarget", "framebuffer")
+obj.setoption("draw_state", false)
+obj.copybuffer("object", "tempbuffer")

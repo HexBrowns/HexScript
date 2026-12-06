@@ -1,0 +1,492 @@
+-- HexBrowns Non-Commercial License 1.0
+--
+-- Copyright (c) 2026 HexBrowns
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy of this
+-- software and associated documentation files (the "Software"), to use, copy, modify,
+-- merge, publish and distribute the Software, as long as the Software and modified
+-- versions of it are not commercialized.
+--
+-- Commercializing means selling the Software or a modified version of it, or bundling
+-- it with a paid product or service.
+--
+-- Using the Software to produce videos, images and other works is permitted, including
+-- works for which the user receives payment or revenue.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+-- INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+-- PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+-- HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-- OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+-- SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--information:基準揃え_H v1.31.1 by HexBrowns
+--label:HexScript
+--select@mode:動作=0,揃える=0,枠を記録=1
+--select@align_h:水平=0,なし=0,左=1,中央=2,右=3,左の外=4,右の外=5
+--hide@align_h:mode==1
+--select@align_v:垂直=3,なし=0,上=1,中央=2,下=3,上の外=4,下の外=5
+--hide@align_v:mode==1
+--check@fit_w:幅を基準に合わせる,0
+--hide@fit_w:mode==1
+--track@fit_pad:幅の余白(px),-2000,2000,0,0.1
+--hide@fit_pad:mode==1
+--hide@fit_pad:fit_w==0
+--select@ref_mode:基準レイヤーの指定=0,レイヤー番号=0,自分からの相対=1,グループからの相対=2
+--hide@ref_mode:mode==1
+--track@ref_layer:基準レイヤー,-999,999,0,1,自動
+--hide@ref_layer:mode==1
+--check@move_center:中心を揃え位置へ移す,0
+--hide@move_center:mode==1
+--track@margin_x:余白X,-2000,2000,0,0.1
+--hide@margin_x:mode==1
+--hide@margin_x:align_h==0
+--track@margin_y:余白Y,-2000,2000,0,0.1
+--hide@margin_y:mode==1
+--hide@margin_y:align_v==0
+--check@rot_bbox:回転後の外接矩形で揃える,0
+--hide@rot_bbox:mode==1
+
+--[[
+基準揃え_H v1.31.1
+
+v1.31.1: 基準が「文字毎に個別オブジェクト」のテキストのとき、本文を本体の組版（text.layout）で測る。
+       それまでは基準の枠が取れず、揃えも幅合わせも掛からなかった。横書きだけ。文字の回転と、
+       文字を動かす効果は枠に入らない。実機未確認。
+
+v1.31: 「幅を基準に合わせる」「幅の余白(px)」を足した（水平・垂直の次）。ON にすると、自分の横幅を基準の横幅
+       （＋ 余白の 2 倍）に伸縮する。下線を文字の幅に合わせる使い方向け（文字を直しても幅の再計算が要らない）。
+       高さは変えない。水平・垂直が なし でも幅だけ合わせられる。実機未確認。
+
+グループ制御に追加して使う。基準オブジェクトは一切動かさず、
+グループ内の他のオブジェクトを基準の端（または中央）に揃える。
+
+  動作 揃える   : 通常の動作
+  動作 枠を記録 : 揃えずに、その時点の枠（画像サイズ・中心・拡大率）を記録するだけ。
+                  キャンバスを広げる効果の前に測っておくために使う（下記）
+
+  水平 / 垂直（v1.30 で「外」を追加）
+    左・中央・右 / 上・中央・下 : 自分の同じ端を基準の端に合わせる（基準の内側に揃う）
+    左の外 / 右の外             : 自分の右端を基準の左端に / 自分の左端を基準の右端に
+                                  付ける（基準の横に並べる）
+    上の外 / 下の外             : 自分の下端を基準の上端に / 自分の上端を基準の下端に
+                                  付ける（基準の上に載せる・下に吊るす）
+
+  余白X / 余白Y（px、v1.30）
+    合わせた端どうしの間隔。**揃えた端から離れる向きが正**
+      左・右・上・下     : 正で基準の内側へ入る（左なら右へ、下なら上へ動く）
+      左の外 など外側    : 正で基準から外へ離れる（隙間が空く）。負なら重なる
+      中央               : 端が無いので、正で右・下へ動く
+    水平（垂直）が なし のときは効かない
+
+  回転後の外接矩形で揃える（v1.30、既定 OFF）
+    OFF : 回転を無視して、回転前の枠で揃える（v1.20 までと同じ）
+    ON  : 基準と自分の Z 軸回転を反映した 4 隅の外接矩形で揃える
+          基準の回転 = 基準の標準描画の Z軸回転だけ（基準の効果による回転は入らない）
+          自分の回転 = 自分の標準描画の Z軸回転 ＋ ここまでに効果で足された回転（obj.rz）
+          X軸回転・Y軸回転は考慮しない（奥行き方向に傾けた枠は外接矩形がずれる）
+
+  基準レイヤー 0 : 指定方法によらず自動。このフレームでグループ内の見た目の面積が
+                   最大のものを基準にする（同じ面積ならレイヤー番号の小さい方）
+
+  基準レイヤー 0 以外は、基準レイヤーの指定で読み方が変わる
+    レイヤー番号       : 値がそのままレイヤー番号。負の値では揃えない
+    自分からの相対     : 揃えるオブジェクトのレイヤー ＋ 値。
+                         グループ制御に追加したときは、配下のオブジェクトごとに起点が変わる
+                         （前後の文字に揃える、のような連鎖的な使い方向け）
+    グループからの相対 : このスクリプトを持つグループ制御のレイヤー ＋ 値。
+                         グループ内の全オブジェクトが同じ基準を見るので、
+                         グループごとコピーしても指定を直さなくてよい。
+                         グループ制御の外（オブジェクトに直接付けたとき）では揃えない
+    相対はプラスがタイムラインの下（レイヤー番号が大きい方）
+  求めたレイヤーが存在しない・1 未満・最大レイヤーを超える・自分自身なら揃えない
+
+基準の枠 = 標準描画の X/Y・中心・拡大率（・Z軸回転）＋ 基準自身の効果を適用した後の画像サイズ
+  - 基準の効果による移動・拡大・中心の変更・回転（obj.ox 等）は枠に入らない
+揃える側は、自分の効果による移動（obj.ox/oy）を保ったまま平行移動する。
+  つまり座標アニメーションは揃えた位置を基点にそのまま動く
+
+中心を揃え位置へ移す
+  自分の画像の、基準に合わせた側の端（外側の配置なら基準に接する側の端、中央なら画像の中心）へ
+  中心を移す。回転後の外接矩形で揃えるときも、中心は回転前の画像の端に置く
+
+キャンバスを広げる効果（ブラー・グロー・縁取り・影）と併用するとき
+  これらは画像を広げて obj.cx/cy を補正する。見た目の位置は保たれるが端は広がるので、
+  広がった後の枠で測ると拡張量がそのまま揃え位置のずれになる
+  （RadRotDirBlur_S なら下方向の拡張量 b がそのまま下揃えのずれになる）。
+  グループ制御に追加した効果は配下オブジェクトの全効果の後に走るので、並び順では避けられない。
+    → 揃えたいオブジェクトの効果リストの、広げる効果より前に
+       「動作＝枠を記録」の 基準揃え_H を 1 個置く。
+       グループ制御側は同じフレームの記録があればその枠で揃える。無ければ従来どおり。
+    → 基準レイヤー側に置いた記録も使われる。
+  詳細: AI/scripts/issues/20260916_align_base_canvas_expansion.md
+
+基準を測るために obj.load("layer", n, true) で基準レイヤーを読み込み、
+自分の画像は cache: に退避して戻す（CameraTransform_K と同じ方式）。
+自動モードはオブジェクトごとにグループ内の全レイヤーを読み込むので、
+オブジェクト数 N に対して 1 フレームあたり N×(N-1) 回の読み込みになる。
+重いときは基準レイヤーを指定する（1 オブジェクトあたり 1 回）。
+
+対象外: 個別オブジェクト（文字毎に個別オブジェクト等）では何もしない。
+  1 つのテキストの中の文字どうしは揃えられない。文字どうしを揃えたいときは、
+  先に文字ごとの別オブジェクト（1 文字 1 テキスト）に分けてからグループ制御にまとめて使う。
+  詳細: AI/scripts/issues/20260915_align_base_margin_outside_rotation.md
+]]
+
+local SCRIPT = "基準揃え_H"
+
+if obj.num > 1 then return end
+
+local me = obj.layer
+
+-- 記録のキー。
+-- グループ制御に追加した効果から見た obj.getvalue("frame_s") + obj.frame は、
+-- 同じオブジェクトでも効果リスト内で走ったときと食い違う（実測 2026-09-16）。
+-- 原因は、グループ制御経由では obj.frame がグループ制御の基準、getvalue("frame_s") が配下の基準になること
+-- （実機 2026-09-25、検証 LAP-01）。本体 2.1.10 の obj.originframe ならどちらからでも一致するが、
+-- ここは同じフレームかどうかではなく「同じオブジェクトか」を照合するので、obj.id のままでよい。
+-- 鮮度は「読んだら消す」で担保している。
+local function id_key(id)
+  return SCRIPT .. ":box:" .. tostring(id)
+end
+
+-- 基準として測られるとき用。obj.load の中で書かれたものだけを拾えるよう、
+-- 読む側が obj.load の直前に消してから読み込む
+local function layer_key(layer)
+  return SCRIPT .. ":boxl:" .. layer
+end
+
+-- 動作＝枠を記録。キャンバスが広がる前の枠を残すだけで obj.* は一切変更しない。
+-- loading の判定より前に置くので、基準を測る obj.load の中でも記録される
+if mode == 1 then
+  local rec = table.concat({ obj.w, obj.h, obj.cx, obj.cy, obj.sx, obj.sy }, ",")
+  global[id_key(obj.id)] = rec
+  global[layer_key(me)] = rec
+  return
+end
+
+-- 記録を取り出して消す。消すのは、記録をやめた後に古い枠がいつまでも残らないようにするため。
+-- 記録側は毎フレーム書き直すので、揃える側は毎フレーム取り出せる
+local function take_box(key)
+  local s = global[key]
+  if s == nil then return nil end
+  global[key] = nil
+  local t = {}
+  for v in string.gmatch(s, "[^,]+") do t[#t + 1] = tonumber(v) end
+  if #t ~= 6 then return nil end
+  return { w = t[1], h = t[2], cx = t[3], cy = t[4], sx = t[5], sy = t[6] }
+end
+
+-- --select@ の値 → { 基準側の位置, 自分側の位置, 余白で動く向き }。なし は nil
+-- 位置は枠内の -1=左/上, 0=中央, 1=右/下。
+-- 余白は「揃えた端から離れる向き」が正（中央だけは端が無いので右・下が正）
+local PLACE = {
+  [1] = { -1, -1,  1 },   -- 左 / 上         : 自分の左端 = 基準の左端 + 余白
+  [2] = {  0,  0,  1 },   -- 中央            : 自分の中央 = 基準の中央 + 余白
+  [3] = {  1,  1, -1 },   -- 右 / 下         : 自分の右端 = 基準の右端 - 余白
+  [4] = { -1,  1, -1 },   -- 左の外 / 上の外 : 自分の右端 = 基準の左端 - 余白
+  [5] = {  1, -1,  1 },   -- 右の外 / 下の外 : 自分の左端 = 基準の右端 + 余白
+}
+local px = PLACE[align_h]
+local py = PLACE[align_v]
+-- v1.31 の項目。UI 定義を足した後に再起動していなければ nil になるので、そのときは幅を合わせない
+local fit_on = (fit_w == 1 or fit_w == true)
+local fit_gap = tonumber(fit_pad) or 0
+if px == nil and py == nil and not fit_on then return end
+
+-- 基準を測る obj.load の中でこのスクリプトが走った場合（オブジェクトに直接付けたとき）は何もしない
+local function loading_key(layer)
+  return SCRIPT .. ":loading:" .. layer
+end
+if global[loading_key(me)] ~= nil then return end
+
+-- v1.30 の項目。UI 定義を足した後に再起動していなければ nil になるので、
+-- そのときは v1.20 と同じ（余白 0・回転無視）に落とす
+local gap_x = tonumber(margin_x) or 0
+local gap_y = tonumber(margin_y) or 0
+local use_rotation = (rot_bbox == 1 or rot_bbox == true)
+
+-- このオブジェクトを範囲に含み、このスクリプトを持つ直近のグループ制御。
+-- 戻り値: 配下の先頭レイヤー, 配下の末尾レイヤー, グループ制御自身のレイヤー
+local function group_range(layer)
+  for i = layer - 1, 1, -1 do
+    local range = obj.getvalue(i, "グループ制御", "対象レイヤー数")
+    if range ~= nil then
+      range = math.floor(tonumber(range) or 0)
+      local last = (range == 0) and obj.getinfo("layer_max") or (i + range)
+      if layer <= last and obj.getvalue(i, SCRIPT, "基準レイヤー") ~= nil then
+        return i + 1, last, i
+      end
+    end
+  end
+  return nil
+end
+
+-- --select@ref_mode の値
+local REF_NUMBER, REF_SELF, REF_GROUP = 0, 1, 2
+
+-- 基準にするレイヤー番号。nil = 自動 / false = 揃えない
+local function target_layer()
+  -- トラックバーを動かすと補間で小数になりうるので丸める（"layer42.5" は存在しない）
+  local v = math.floor(ref_layer + 0.5)
+  if v == 0 then return nil end
+  local n
+  if ref_mode == REF_SELF then
+    n = me + v
+  elseif ref_mode == REF_GROUP then
+    local _, _, group = group_range(me)
+    if group == nil then return false end
+    n = group + v
+  else
+    n = v
+  end
+  -- "layer-3" のような名前をホストへ問い合わせない
+  if n < 1 or n > obj.getinfo("layer_max") or n == me then return false end
+  return n
+end
+
+-- 「文字毎に個別オブジェクト」の文字は obj.load("layer") で読めないので、本文を本体の組版で測る
+local DECO = {
+  ["標準文字"] = 0, ["影付き文字"] = 1, ["影付き文字(薄)"] = 2, ["縁取り文字"] = 3,
+  ["縁取り文字(細)"] = 4, ["縁取り文字(太)"] = 5, ["縁取り文字(角)"] = 6,
+}
+-- 文字揃えのラベル → text.layout の文字揃え。版で綴りが揺れても読めるよう語で判定する。縦書きは nil
+local function align_code(label)
+  if type(label) ~= "string" or label:find("縦", 1, true) then return nil end
+  local function has(s) return label:find(s, 1, true) ~= nil end
+  local row = has("[上]") and 0 or (has("[下]") and 2 or 1)
+  local col = has("左") and 0 or (has("右") and 2 or 1)
+  return row * 3 + col
+end
+
+local function truthy(v)
+  return v == 1 or v == true or v == "1"
+end
+
+local function text_value(layer, item)
+  return (obj.getvalue(layer, "テキスト", item))
+end
+
+-- エイリアスの書式を解く（改行は \n、\ は \\、" は \"）
+local function decode_text(raw)
+  local s = raw:gsub("\r\n", "\n")
+  s = s:gsub("\\(.)", function(c)
+    if c == "n" then return "\n" end
+    if c == "\\" then return "\\" end
+    if c == '"' then return '"' end
+    return nil
+  end)
+  return s
+end
+
+-- 組版の枠（画面座標）。標準描画の拡大率と中心は 1 文字ごとの画像に掛かり、字の位置は広がらないので、
+-- 外側の文字が大きくなる分（半分ずつ）を端に足し、中心の分は枠全体をずらす。
+-- 返す枠は画面での大きさ（拡大率 1・中心 0・回転 0）。縦書きと測れないときは nil
+local function measure_split(layer)
+  local name = "layer" .. layer
+  local x, y = obj.getvalue(name .. ".pos")
+  local cx, cy = obj.getvalue(name .. ".center")
+  local sx, sy = obj.getvalue(name .. ".scale")
+  sx, sy = tonumber(sx) or 1, tonumber(sy) or 1
+  local raw = text_value(layer, "テキスト")
+  local align = align_code(text_value(layer, "文字揃え"))
+  if type(raw) ~= "string" or align == nil or sx == 0 or sy == 0 then return nil end
+  local gx, gy = math.abs(sx), math.abs(sy)
+  local text = decode_text(raw)
+  obj.setfont(tostring(text_value(layer, "フォント") or ""), tonumber(text_value(layer, "サイズ")) or 34,
+    DECO[text_value(layer, "文字装飾") or ""] or 0, 0xffffff, 0x000000,
+    truthy(text_value(layer, "B")), truthy(text_value(layer, "I")),
+    tonumber(text_value(layer, "字間")) or 0, tonumber(text_value(layer, "行間")) or 0)
+  local W, H, lcx, lcy = obj.load("text.layout", text, 0, 0, align)
+  if type(W) ~= "number" or W <= 0 or H <= 0 then return nil end
+  local left = -(lcx or 0) - W / 2
+  local top = -(lcy or 0) - H / 2
+  local l, r = left, left + W
+  local count = 0
+  for _ in (text .. "\n"):gmatch("(.-)\n") do count = count + 1 end
+  if gx ~= 1 then
+    l, r = nil, nil
+    for line in (text .. "\n"):gmatch("(.-)\n") do
+      local plain = line:gsub("<.->", "")
+      local chars = {}
+      for ch in plain:gmatch("[%z\1-\127\194-\244][\128-\191]*") do chars[#chars + 1] = ch end
+      if #chars > 0 then
+        local lw = obj.load("text.layout", line, 0, 0, 4)
+        local fw = obj.load("text.layout", chars[1], 0, 0, 4)
+        local ew = obj.load("text.layout", chars[#chars], 0, 0, 4)
+        if type(lw) ~= "number" or type(fw) ~= "number" or type(ew) ~= "number" then return nil end
+        local at = left + (W - lw) * (align % 3) / 2
+        local a, b = at - (gx - 1) * fw / 2, at + lw + (gx - 1) * ew / 2
+        l = (l == nil) and a or math.min(l, a)
+        r = (r == nil) and b or math.max(r, b)
+      end
+    end
+    if l == nil then return nil end
+  end
+  local grow = (gy - 1) * (H / count) / 2
+  local t, b = top - grow, top + H + grow
+  return { w = r - l, h = b - t,
+           x = x - sx * (cx or 0) + (l + r) / 2, y = y - sy * (cy or 0) + (t + b) / 2,
+           cx = 0, cy = 0, sx = 1, sy = 1, rz = 0 }
+end
+
+-- 指定レイヤーの枠。読み込めない（音声・フィルタ効果・不在）なら nil
+local function measure(layer)
+  local name = "layer" .. layer
+  if not obj.getvalue(name) then return nil end
+  if truthy(text_value(layer, "文字毎に個別オブジェクト")) then
+    local box = measure_split(layer)
+    local warned = SCRIPT .. ":warned:" .. layer
+    if box == nil and global[warned] == nil then
+      global[warned] = "1"
+      print("@warn", "[基準揃え_H] レイヤー " .. layer .. " の個別オブジェクトのテキストは測れません（横書きだけ対応）")
+    end
+    return box
+  end
+  local key = loading_key(layer)
+  global[key] = "1"
+  global[layer_key(layer)] = nil          -- 読み込みの中で書かれたものだけを拾う
+  local ok, loaded = pcall(obj.load, "layer", layer, true)
+  global[key] = nil
+  if not ok or not loaded or obj.w <= 0 or obj.h <= 0 then return nil end
+  local x, y = obj.getvalue(name .. ".pos")
+  local cx, cy = obj.getvalue(name .. ".center")
+  local sx, sy = obj.getvalue(name .. ".scale")
+  -- 回転は標準描画の Z軸回転だけ。回転を考慮しないときは問い合わせない
+  local rz = 0
+  if use_rotation then
+    local _, _, z = obj.getvalue(name .. ".angle")
+    rz = tonumber(z) or 0
+  end
+  -- 基準側も、キャンバスが広がる前の記録があればサイズだけ差し替える。
+  -- 中心・拡大率は従来どおり標準描画の値だけを使う（基準の効果による変更は枠に入れない）
+  local rec = take_box(layer_key(layer))
+  local bw, bh = obj.w, obj.h
+  if rec ~= nil then bw, bh = rec.w, rec.h end
+  return { w = bw, h = bh, x = x, y = y, cx = cx, cy = cy, sx = sx, sy = sy, rz = rz }
+end
+
+-- 自分の値（標準描画の値 × 現時点の obj.* ）
+-- 記録があればそちらを使う。キャンバスが広がった後の w/h/cx/cy で端を測ると、
+-- 拡張量そのものが揃え位置のずれになる
+local mine = take_box(id_key(obj.id))
+local w, h = obj.w, obj.h
+local ecx, ecy, esx, esy = obj.cx, obj.cy, obj.sx, obj.sy
+if mine ~= nil then
+  w, h = mine.w, mine.h
+  ecx, ecy, esx, esy = mine.cx, mine.cy, mine.sx, mine.sy
+end
+local bx, by = obj.getvalue("pos")
+local bcx, bcy = obj.getvalue("center")
+local bsx, bsy = obj.getvalue("scale")
+local cx_t, cy_t = bcx + ecx, bcy + ecy
+local sx_t, sy_t = bsx * esx, bsy * esy
+
+local target = target_layer()
+if target == false then return end
+
+-- 読み込みで上書きされる画像と変数を退避する
+local cache = "cache:" .. SCRIPT .. "/" .. obj.effect_id .. "/" .. me
+if not obj.copybuffer(cache, "object") then return end
+local saved = {
+  obj.ox, obj.oy, obj.oz, obj.rx, obj.ry, obj.rz,
+  obj.cx, obj.cy, obj.cz, obj.sx, obj.sy, obj.sz, obj.alpha,
+}
+
+local ref = nil
+if target then
+  ref = measure(target)
+elseif target == nil then
+  local first, last = group_range(me)
+  if first ~= nil then
+    local best_layer, best_area = me, w * h * math.abs(bsx * bsy)
+    for layer = first, last do
+      if layer ~= me then
+        local box = measure(layer)
+        if box ~= nil then
+          local area = box.w * box.h * math.abs(box.sx * box.sy)
+          if area > best_area or (area == best_area and layer < best_layer) then
+            best_layer, best_area, ref = layer, area, box
+          end
+        end
+      end
+    end
+    if best_layer == me then ref = nil end
+  end
+end
+
+obj.copybuffer("object", cache)
+obj.ox, obj.oy, obj.oz, obj.rx, obj.ry, obj.rz,
+obj.cx, obj.cy, obj.cz, obj.sx, obj.sy, obj.sz, obj.alpha = unpack(saved)
+
+-- 自分が基準、または基準が無い
+if ref == nil then return end
+
+-- 枠の中央と半幅（画面座標）を返す。deg が nil なら回転を無視した枠。
+--   画面座標 = 位置 + R(Z軸回転) × 拡大率 × (画像内の点 - 中心)
+--   R は Basic_S.lua の set_rotation_center と同じ向き（x' = c·x - s·y, y' = s·x + c·y）
+-- 回転を無視するとき: 中央 = 位置 - 拡大率 × 中心、半幅 = 拡大率 × サイズ / 2。
+--   v1.20 までの端 位置 + 拡大率 × (a × サイズ / 2 - 中心) と同じ値で、
+--   拡大率が負なら半幅も負になる（「左」が画像の左端を指す挙動を変えない）
+-- 回転を考慮するとき: 回転後の 4 隅の外接矩形。半幅は常に正
+local function frame(x, y, sx, sy, cx, cy, fw, fh, deg)
+  if deg == nil then
+    return x - sx * cx, y - sy * cy, sx * fw / 2, sy * fh / 2
+  end
+  local r = math.rad(deg)
+  local c, s = math.cos(r), math.sin(r)
+  local vx, vy = sx * cx, sy * cy
+  local hw, hh = sx * fw / 2, sy * fh / 2
+  return x - (c * vx - s * vy), y - (s * vx + c * vy),
+    math.abs(c * hw) + math.abs(s * hh), math.abs(s * hw) + math.abs(c * hh)
+end
+
+-- 幅を基準に合わせる（v1.31）: 自分の画面での幅（画像の幅 × 拡大率）を、基準の幅 ＋ 余白の 2 倍にする。
+-- 高さと位置の中心は変えない（拡大するのは横だけ。下線のように細い図形を文字の幅に伸ばす使い方）。
+-- 幅は回転を考えない（回転後の外接矩形では測らない）。合わせた後の幅で、下の揃えを計算する
+if fit_on then
+  local want = math.abs(ref.w * ref.sx) + 2 * fit_gap
+  local have = math.abs(w * sx_t)
+  if have > 0 and want > 0 then
+    local k = want / have
+    obj.sx = obj.sx * k
+    sx_t = sx_t * k
+  end
+end
+
+local ref_deg, my_deg = nil, nil
+if use_rotation then
+  local _, _, rz = obj.getvalue("angle")
+  ref_deg = ref.rz
+  my_deg = (tonumber(rz) or 0) + obj.rz
+end
+local rmx, rmy, rhx, rhy = frame(ref.x, ref.y, ref.sx, ref.sy, ref.cx, ref.cy, ref.w, ref.h, ref_deg)
+local mmx, mmy, mhx, mhy = frame(bx, by, sx_t, sy_t, cx_t, cy_t, w, h, my_deg)
+
+-- 自分の端（自分側の位置）を、基準の端（基準側の位置）＋ 余白 へ動かす
+if px ~= nil then
+  obj.ox = obj.ox + (rmx + px[1] * rhx + px[3] * gap_x) - (mmx + px[2] * mhx)
+end
+if py ~= nil then
+  obj.oy = obj.oy + (rmy + py[1] * rhy + py[3] * gap_y) - (mmy + py[2] * mhy)
+end
+
+if move_center == 1 then
+  local dx = (px ~= nil) and (px[2] * w / 2 - cx_t) or 0
+  local dy = (py ~= nil) and (py[2] * h / 2 - cy_t) or 0
+  if dx ~= 0 or dy ~= 0 then
+    -- 中心を d 動かすと描画が -R·S·d ずれるので、obj.ox 側で打ち消す
+    -- 回転の順序は Basic_S.lua の set_rotation_center に合わせる
+    local rx, ry, rz = obj.getvalue("angle")
+    rx, ry, rz = math.rad(obj.rx + rx), math.rad(obj.ry + ry), math.rad(obj.rz + rz)
+    local vx, vy, vz = sx_t * dx, sy_t * dy, 0
+    local c, s = math.cos(rz), math.sin(rz)
+    vx, vy = c * vx - s * vy, s * vx + c * vy
+    c, s = math.cos(ry), math.sin(ry)
+    vz, vx = c * vz - s * vx, s * vz + c * vx
+    c, s = math.cos(rx), math.sin(rx)
+    vy, vz = c * vy - s * vz, s * vy + c * vz
+    obj.ox, obj.oy, obj.oz = obj.ox + vx, obj.oy + vy, obj.oz + vz
+    obj.cx, obj.cy = obj.cx + dx, obj.cy + dy
+  end
+end

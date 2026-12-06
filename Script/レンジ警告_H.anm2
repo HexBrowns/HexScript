@@ -22,7 +22,7 @@
 輝度に均すと 1 チャンネルだけの範囲外が平均に埋もれて検出できないため。
 ]]
 
---information:レンジ警告_H v1.10 by HexBrowns
+--information:レンジ警告_H v1.10.1 by HexBrowns
 --label:HexScript
 --filter
 
@@ -41,11 +41,14 @@
 --group
 
 --group:見た目
---color@high_color:白飛びの色,0xFF0000
+--color@high_color:白飛びの色,nil
+-- 白飛びの色の未指定は赤（0xFF0000）
 --hide@high_color:show_high==0
---color@low_color:黒潰れの色,0x0000FF
+--color@low_color:黒潰れの色,nil
+-- 黒潰れの色の未指定は青（0x0000FF）
 --hide@low_color:show_low==0
---color@gamut_color:色域外の色,0xFFFF00
+--color@gamut_color:色域外の色,nil
+-- 色域外の色の未指定は黄（0xFFFF00）
 --hide@gamut_color:show_gamut==0
 --track@stripe_width:縞の幅,1,64,8,0.1
 --track@stripe_angle:縞の角度,-180,180,45,1
@@ -163,9 +166,9 @@ local function rgb_of(hex)
          math.floor(hex % 0x100) / 255
 end
 
-local hr, hg, hb = rgb_of(high_color)
-local lr, lg, lb = rgb_of(low_color)
-local gr, gg, gb = rgb_of(gamut_color)
+local hr, hg, hb = rgb_of(high_color or 0xFF0000)
+local lr, lg, lb = rgb_of(low_color or 0x0000FF)
+local gr, gg, gb = rgb_of(gamut_color or 0xFFFF00)
 
 -- 縞の向きは Lua 側で cos/sin にしてから渡す（シェーダーで毎ピクセル計算しない）
 local rad = stripe_angle * math.pi / 180

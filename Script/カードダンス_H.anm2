@@ -1,4 +1,4 @@
---information:カードダンス_H v1.10 by HexBrowns
+--information:カードダンス_H v1.10.1 by HexBrowns
 --label:HexScript
 
 --group:分割
@@ -33,7 +33,7 @@
 
 --group:裏面の設定
 --select@back:裏面=0,色=0,同じ画像=1,レイヤー=2,なし=3
---color@back_color:裏面の色,0x202020
+--color@back_color:裏面の色,0xffffff
 --hide@back_color:back>0
 --track@back_layer:裏面のレイヤー,1,1000,1,1
 --hide@back_layer:back<2
@@ -254,7 +254,7 @@ end
 -- 裏面の色: 描画用の画像を 画像（上 H 行）＋ 透明 2 行 ＋ 色 2 行 にする。仮想バッファに描いて読み込み直す
 local STRIP_U, STRIP_V = W / 2, H + 3
 if BACK == 0 then
-  local col = math.floor(num(back_color, 0x202020)) % 0x1000000
+  local col = math.floor(num(back_color, 0xffffff)) % 0x1000000
   local r, g, b = math.floor(col / 0x10000) / 255, math.floor(col / 0x100) % 0x100 / 255, col % 0x100 / 255
   local saved = save_vars()
   obj.setoption("drawtarget", "tempbuffer", W, H + 4)

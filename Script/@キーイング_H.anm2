@@ -1,7 +1,11 @@
 --[[
-キーイング_H.anm2（マット調整 v1.01 / スピル除去 v1.01 / トラックマット v1.07.0 / 動体抽出 v1.12.0 / 同型塗りつぶし v1.10 / 光の回り込み v1.01.0 / 色差領域塗りつぶし v1.00）
+キーイング_H.anm2（マット調整 v1.01 / スピル除去 v1.01 / トラックマット v1.08.0 / 動体抽出 v1.12.0 / 同型塗りつぶし v1.10 / 光の回り込み v1.01.0 / 色差領域塗りつぶし v1.00）
 
 履歴
+  トラックマット v1.08.0: 位置補正に「マットの配置を反映」を足した（既定オフで前の版と同じ絵）。オンにすると、参照レイヤーの
+    オブジェクトの標準描画の X/Y・中心・拡大率（縦横比を含む）・Z軸回転でマットを画面に置く。オフセットX/Y はその上に足す。
+    マット側の効果による移動・回転・拡大・中心の変化は入らない。UI 定義を足したので AviUtl2 の再起動が要る。実機未確認。
+
   トラックマット v1.07.0 / 光の回り込み v1.01.0 / 動体抽出 v1.12.0: 動かさない値のトラックバーを変数項目（--value@）に替えた
     （トラックマットの 参照レイヤー、光の回り込みの 背景のレイヤー(相対)、動体抽出の 比較フレーム間隔・ノイズ除去・個数・グリッド間隔）。
     項目名・並び・既定値・範囲は同じ。数でない値は既定値、範囲外は旧トラックの範囲に切り詰める（整数に丸める）。
@@ -10,7 +14,7 @@
 
   マット調整   : アルファを 収縮／膨張 → エッジぼかし → レベル補正 の順で整える（マルチパス）
   スピル除去   : 背景色の回り込み（スピル）を中和する（1 パス）
-  トラックマット : 他レイヤーの輝度／アルファでマスクする（消し方は 透明 か 白へ）
+  トラックマット : 他レイヤーの輝度／アルファでマスクする（消し方は 透明 か 白へ。マットの置き場所の追従は選択式）
   動体抽出     : 前のフレーム（または動画ファイルの別の時刻）との差が大きい所だけを残す。枠・ターゲット選択・グリッド画像つき
   同型塗りつぶし : 種の位置の色の領域と同じ形の領域を全部見つけて塗る（回転・大きさ違いも同じ形。照合は same_shape.mod2）
   光の回り込み   : 抜いた前景の縁に、背景（下のレイヤーか下の画面）のぼかした光をにじませて合成をなじませる（ライトラップ）
@@ -291,10 +295,11 @@ if do_levels then
 end
 
 @スピル除去
---information:スピル除去@キーイング_H v1.01 by HexBrowns
+--information:スピル除去@キーイング_H v1.01.1 by HexBrowns
 --label:HexScript
 --filter
---color@key_color:背景色,0x00ff00
+--color@key_color:背景色,nil
+-- 背景色の未指定は緑（0x00ff00）
 --track@strength:強度,0,100,100,0.1
 --track@tolerance:許容,-100,100,0,0.1
 --track@balance:バランス,0,100,50,0.1
@@ -370,7 +375,7 @@ obj.pixelshader("ps_spill", "object", { "object" }, {
 })
 
 @トラックマット
---information:トラックマット@キーイング_H v1.07.0 by HexBrowns
+--information:トラックマット@キーイング_H v1.08.0 by HexBrowns
 --label:HexScript
 --value@layer_rel:参照レイヤー,-1
 --select@matte_src:マット元=0,輝度=0,アルファ=1
@@ -379,6 +384,7 @@ obj.pixelshader("ps_spill", "object", { "object" }, {
 --select@erase_mode:消し方=0,透明=0,白へ=1
 --check@use_effect:エフェクト適用後を使う,1
 --group:位置補正
+--check@follow_matte:マットの配置を反映,0
 --track@offset_x:オフセットX,-4000,4000,0,0.1
 --track@offset_y:オフセットY,-4000,4000,0,0.1
 --group
@@ -398,6 +404,12 @@ cbuffer constant0 : register(b0) {
     float erase_mode;
     float2 center_s;
     float2 rot_cs;
+    float2 matte_pos;
+    float2 matte_center;
+    float2 matte_inv_scale;
+    float2 matte_rot_cs;
+    float follow_on;
+    float matte_none;
 };
 float4 ps_trackmatte(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target {
     float4 c = src.SampleLevel(smp, uv, 0);
@@ -413,9 +425,17 @@ float4 ps_trackmatte(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
     //   (2) 画面座標をマット uv へ。マットバッファは画面中心に等倍で置かれている前提
     //       muv = (s - matte_offset) / matte_size + 0.5
     //   matte_offset はズレの手動補正（正の値でマットを +X / +Y 方向へずらす）
+    //       v1.08.0 follow_on（マットの配置を反映）: マットは 位置 matte_pos ＋ matte_offset を基準に、
+    //       画面座標 = 基準 + R(matte_rz) * ((q - matte_center) * 拡大率)（q はマット画像の中心からの画素）で置かれる。
+    //       これを逆に解く: q = R(-matte_rz) * (s - 基準) / 拡大率 + matte_center。拡大率 0 は matte_none で何も無い扱い
     float2 d = (uv - 0.5) * obj_draw_size - center_s;
     float2 s = obj_pos + float2(d.x * rot_cs.x - d.y * rot_cs.y, d.x * rot_cs.y + d.y * rot_cs.x);
     float2 muv = (s - matte_offset) / matte_size + 0.5;
+    if (follow_on > 0.5) {
+        float2 r = s - matte_offset - matte_pos;
+        float2 q = float2(r.x * matte_rot_cs.x + r.y * matte_rot_cs.y, r.y * matte_rot_cs.x - r.x * matte_rot_cs.y);
+        muv = (q * matte_inv_scale + matte_center) / matte_size + 0.5;
+    }
     float4 m = matte.SampleLevel(smp, saturate(muv), 0);
     float mv = m.a;
     if (matte_src < 0.5) {
@@ -425,6 +445,7 @@ float4 ps_trackmatte(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
     }
     // マットの範囲外は 0（saturate で端が引き伸ばされるのを打ち消す）。反転はこの後に掛ける
     float inside = step(0.0, muv.x) * step(muv.x, 1.0) * step(0.0, muv.y) * step(muv.y, 1.0);
+    inside *= step(matte_none, 0.5);        // 拡大率 0 の軸があるときは、マットは何も無い扱い
     mv = saturate(mv) * inside;
     if (invert > 0.5) {
         mv = 1.0 - mv;
@@ -504,6 +525,33 @@ local cxv = gv_num("cx", 0) + (tonumber(obj.cx) or 0)
 local cyv = gv_num("cy", 0) + (tonumber(obj.cy) or 0)
 local rz = (gv_num("rz", 0) + (tonumber(obj.rz) or 0)) * math.pi / 180
 
+-- v1.08.0 マットの配置を反映: 参照レイヤーの標準描画の位置・中心・拡大率・Z軸回転を読む（lua.txt の obj.getvalue の "layerN.*"）。
+-- 値は標準描画のもので、マット側の効果による変化は入らない。obj.load("layer") は obj.* を置き換えるので、読み込みより前に読む。
+-- 戻り値なし（標準描画の無い置き方）は follow = 0 のまま（画面の中心に等倍）。読み込めたときに警告を 1 回出す
+local follow, mpx, mpy, mcx, mcy, minvx, minvy, mrz, mnone = 0, 0, 0, 0, 0, 1, 1, 0, 0
+if follow_matte == 1 then
+  local key = "layer" .. target_layer
+  local function gv3(target)
+    local a, b, c = obj.getvalue(target)
+    return tonumber(a), tonumber(b), tonumber(c)
+  end
+  local px, py = gv3(key .. ".pos")
+  if px ~= nil and py ~= nil then
+    local cx, cy = gv3(key .. ".center")
+    local lsx, lsy = gv3(key .. ".scale")
+    local _, _, angle_z = gv3(key .. ".angle")
+    follow, mpx, mpy = 1, px, py
+    mcx, mcy = cx or 0, cy or 0
+    lsx, lsy = lsx or 1, lsy or 1
+    if math.abs(lsx) < 1e-6 or math.abs(lsy) < 1e-6 then
+      mnone = 1
+    else
+      minvx, minvy = 1 / lsx, 1 / lsy
+    end
+    mrz = (angle_z or 0) * math.pi / 180
+  end
+end
+
 obj.copybuffer("tempbuffer", "object")
 
 local ok = obj.load("layer", target_layer, use_effect == 1)
@@ -512,6 +560,13 @@ restore_vars()
 if (not ok) or mw < 1 or mh < 1 then
   obj.copybuffer("object", "tempbuffer")
   return
+end
+if follow_matte == 1 and follow == 0 then
+  local k = "KeyingH:TM:follow:" .. target_layer
+  if global[k] == nil then
+    global[k] = "1"
+    print("@warn", "[トラックマット@キーイング_H] レイヤー " .. target_layer .. " の配置を読めないので、マットを画面の中心に置きます")
+  end
 end
 
 -- この時点で tempbuffer = 元画像 / object = マット。
@@ -533,11 +588,17 @@ obj.pixelshader("ps_trackmatte", "tempbuffer", { "tempbuffer", "object" }, {
   erase_mode,
   cxv * sx, cyv * sy,
   math.cos(rz), math.sin(rz),
+  mpx, mpy,
+  mcx, mcy,
+  minvx, minvy,
+  math.cos(mrz), math.sin(mrz),
+  follow,
+  mnone,
 }, "copy", "clamp")
 obj.copybuffer("object", "tempbuffer")
 
 @動体抽出
---information:動体抽出@キーイング_H v1.12.0 by HexBrowns
+--information:動体抽出@キーイング_H v1.12.1 by HexBrowns
 --label:HexScript
 --filter
 --group:比較
@@ -574,13 +635,13 @@ obj.copybuffer("object", "tempbuffer")
 --check@show_frame:対象表示（枠）,0
 --select@frame_shape:枠の形状=0,四角=0,輪郭=1
 --hide@frame_shape:show_frame==0
---color@frame_color:枠の色,0x30ff60
+--color@frame_color:枠の色,0x000000
 --hide@frame_color:show_frame==0
 --track@frame_width:枠の太さ,1,20,3,0.1
 --hide@frame_width:show_frame==0
 --group:表示
 --select@out_mode:出力=0,切り抜き=0,マスク=1,着色=2,元のまま=3
---color@tint:着色の色,0xff3030
+--color@tint:着色の色,0xffffff
 --hide@tint:out_mode~=2
 --track@tint_amount:着色の強さ,0,100,60,0.1
 --hide@tint_amount:out_mode~=2
@@ -1598,7 +1659,7 @@ for i = 1, #rest do c[128 + i] = rest[i] end
 obj.pixelshader("ps_md_apply", "object", {src, "cache:md/m", keep_tex, grid_tex}, c, "copy", "clamp")
 
 @同型塗りつぶし
---information:同型塗りつぶし@キーイング_H v1.10 by HexBrowns
+--information:同型塗りつぶし@キーイング_H v1.10.1 by HexBrowns
 --label:HexScript
 --filter
 --track@seed_x:X,-4000,4000,0,0.1
@@ -1608,7 +1669,8 @@ obj.pixelshader("ps_md_apply", "object", {src, "cache:md/m", keep_tex, grid_tex}
 --track@shape_tol:同型許容範囲,0,100,20,0.1
 --check@allow_scale:大きさの違い,1
 --check@allow_mirror:鏡像も一致,0
---color@fill_color:塗りの色,0xff4040
+--color@fill_color:塗りの色,nil
+-- 塗りの色の未指定は赤（0xff4040）
 --track@opacity:不透明度,0,100,100,0.1
 --track@feather:境界ぼかし,0,10,0,0.01
 --select@blend:合成モード=0,通常=0,乗算=1,スクリーン=2,加算=3,オーバーレイ=4
@@ -2321,7 +2383,7 @@ if feather > 0 then
   obj.pixelshader("ps_sf_blur", "cache:sf/mask", {"cache:sf/t"}, { mw, mh, 0, 1, sigma, r }, "copy")
 end
 
-local fr, fg, fb = RGB(fill_color)
+local fr, fg, fb = RGB(fill_color or 0xff4040)
 obj.pixelshader("ps_sf_final", "object", {"object", "cache:sf/mask"}, {
   fr / 255, fg / 255, fb / 255, opacity / 100,
   w, h, mw * div, mh * div,
@@ -2572,7 +2634,7 @@ obj.pixelshader("ps_lw_apply", "object", { "object", "cache:lw/bg" }, {
 }, "copy", "clamp")
 
 @色差領域塗りつぶし
---information:色差領域塗りつぶし@キーイング_H v1.00 by HexBrowns
+--information:色差領域塗りつぶし@キーイング_H v1.00.1 by HexBrowns
 --label:HexScript
 --filter
 --require:2010800
@@ -2585,7 +2647,7 @@ obj.pixelshader("ps_lw_apply", "object", { "object", "cache:lw/bg" }, {
 --group:色/フィルタ設定,false
 --select@mode_filter:適用する操作=0,単色化=0,後続フィルタ=1,スクリプト実行=2
 --hide@fixed_size:mode_filter~=0
---color@color:色,0xff0000
+--color@color:色,0xffffff
 --hide@color:mode_filter==1
 --track@intensity:強さ,0,100,100,0.1
 --hide@intensity:mode_filter==1

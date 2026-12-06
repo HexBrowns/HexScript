@@ -1,4 +1,4 @@
---information:個別遅延_H v1.36.0 by HexBrowns
+--information:個別遅延_H v1.36.2 by HexBrowns
 --label:HexScript
 --filter
 --track@delay:遅延(ms),-1000,1000,100,0.01
@@ -36,8 +36,10 @@
 --group
 
 --[[
-個別遅延_H v1.36.0
+個別遅延_H v1.36.2
 
+v1.36.2: 個別オブジェクトごとの読み出しと解析を減らした。今の時刻の標準描画とフィルタ効果の値・本文・空白と句読点の位置の表・追加遅延の 2 欄の解析は、同じ描画の中では先に呼ばれた個別オブジェクトが 1 回だけ行い、残りで使い回す（遅らせた時刻で読む値は今までどおり個別オブジェクトごと）。フィルタ効果が無いときは、遅らせた時刻の効果を読まない。既定の設定（番号順・効果なし）で、2 つ目以降の個別オブジェクトの obj.getvalue は 31 回から 9 回になる。動きは v1.36.1 と同じ。実機未確認。
+v1.36.1:内部の値の持ち方を整理した。位置で決める順番の基準（最初の個別オブジェクトの位置）は、シーン ID とレイヤーごとの表 IndividualDelay_H_base に置く（以前は素の名前のグローバル XX・YY）。順番の表示だけで使う値は局所の変数にした。標準描画の拡大率が読めないときは 100 とする。個別オブジェクトが 1 つのときの遅れの番号と、基準の位置が 0 のときの順番は、0 とする（以前は 0 で割っていた）。座標を出力 の DM は名前も中身も同じ。ほかの場合の動きは v1.36.0 と同じ。実機未確認。
 v1.36.0: 動かさない値の「時間ブレ周期」「親レイヤー」を、トラックバーから変数項目（--value@）に替えた（項目名・並び・既定値・範囲は同じ。時間ブレ周期 0〜1000、親レイヤー 0〜1000 の整数に切り詰める）。保存済みの値は、数の形（100・0 など）なら引き継がれる見込み。中間点をつけていた値（数,数,…,移動方法 の形）は構文エラーになるか初期値に戻る。UI 定義の型が変わるので、AviUtl2 の再起動が要る。実機未確認。
 v1.35: グループ遅延_H と同じ項目を足した。(1)「遅延の指定」: 1段ごと（今までの動き。「遅延の時間補正」に従う）／最初と最後の差（遅延(ms) を、動く順で最初と最後のオブジェクトの遅れの差にする。オブジェクトの数に依らない。このとき「遅延の時間補正」は使わないので隠れる）。順番が 右から・上から などの位置で決めるものでは、中央から最も遠いオブジェクトの遅れが遅延(ms) になる。(2)「遅らせる動きの設定」: 座標・回転・拡大率・透明度。OFF にした動きは遅らせず、そのオブジェクトの今の値のままにする（座標は標準描画の X/Y/Z と フィルタ効果の「座標」、回転は 回転、拡大率は 拡大率と縦横比、透明度は 透明度）。グループ遅延_H の「グループ制御の動き」は、グループ制御の動きを読まない個別遅延_H では要らないので足していない。初期値（1段ごと・4 つとも ON）は v1.34 と同じ動きで、項目名と選択肢のラベルは変えていない。UI 定義を足したので、AviUtl2 の再起動が要る。実機未確認。
 v1.34: 「追加遅延の番号」に 空白 の言葉を書けるようにした（「空白」「行頭,空白」「3,空白」のように番号や他の言葉と混ぜてよい）。空白＝半角・全角の空白とタブが続く並び（続けば 1 つにまとめる）の後ろの最初の文字。その位置を通り過ぎるたびに追加遅延（秒）が 1 回分足される。本文の最初の空白（その前に文字が無い並び）と、末尾の空白（後ろに文字が無い並び）は位置にしない。空白を数えない と一緒に使える（空白を除いた番号で数える）。設定項目は増やしていない（再起動は要らない）。実機未確認。
@@ -257,10 +259,46 @@ local function read_body()
   return nil
 end
 
-local IDX, NUM = obj.index, obj.num
-local remapped = false
-if skip_space == 1 and obj.getoption("multi_object") and obj.num > 0 then
-  local tx = read_body()
+-- v1.36.2: どの個別オブジェクトでも同じになる値（今の時刻の値・本文と、その解析結果）は、先に呼ばれた個別オブジェクトが読み、
+-- 残りで使い回す。遅らせた時刻で読む値は個別オブジェクトごとに読む。表のキーはシーン・レイヤー・効果のレイヤー・効果の ID。
+-- 時刻・長さ・数・オブジェクトの ID が同じで、番号が前の呼び出しより大きいときを同じ描画の続きとする。
+-- 番号が戻った・同じなら描き直しなので読み直す（個別オブジェクト 0 が呼ばれないときも、最初に呼ばれたものが読む）
+if type(IndividualDelay_H_pass) ~= "table" then IndividualDelay_H_pass = {} end
+local PASS
+do
+  local key = tostring(obj.scene_id or 0) .. ":" .. tostring(obj.layer) .. ":" .. tostring(obj.effect_layer) .. ":" .. tostring(obj.effect_id)
+  local e = IndividualDelay_H_pass[key]
+  if e == nil or e.time ~= obj.time or e.total ~= obj.totaltime or e.num ~= obj.num or e.id ~= obj.id or not (obj.index > e.last) then
+    e = { time = obj.time, total = obj.totaltime, num = obj.num, id = obj.id,
+          now = {}, readable = {}, effects = {}, marks = {}, lastkey = {} }
+    IndividualDelay_H_pass[key] = e
+  end
+  e.last = obj.index
+  PASS = e
+end
+
+-- 今の時刻の値 obj.getvalue(k)。戻り値なしは nil
+local function now_value(k)
+  local v = PASS.now[k]
+  if v == nil then
+    v = obj.getvalue(k)
+    if v == nil then v = false end
+    PASS.now[k] = v
+  end
+  if v == false then return nil end
+  return v
+end
+
+-- 本文。読めなければ nil（読めなかったことも覚える）
+local function body_text()
+  if PASS.body == nil then PASS.body = read_body() or false end
+  return PASS.body or nil
+end
+
+-- 空白を数えない の位置の表。before[k] は k 番目より前の、空白でないオブジェクトの数。使えなければ false
+local function blank_info()
+  if PASS.blank ~= nil then return PASS.blank end
+  local tx = body_text()
   local map = nil
   if type(tx) == "string" then
     local gk = "IndividualDelay_H:blank:" .. (obj.scene_id or 0) .. ":" .. obj.layer
@@ -273,11 +311,26 @@ if skip_space == 1 and obj.getoption("multi_object") and obj.num > 0 then
       global[gk] = tx .. "\0" .. map
     end
   end
+  local info = false
   if map ~= nil and #map == obj.num then
-    if map:sub(obj.index + 1, obj.index + 1) == "1" then return end
-    local _, before = map:sub(1, obj.index):gsub("0", "")
-    local _, total = map:gsub("0", "")
-    IDX, NUM = before, total
+    local before, n = {}, 0
+    for k = 1, #map do
+      before[k] = n
+      if map:sub(k, k) == "0" then n = n + 1 end
+    end
+    info = { map = map, before = before, total = n }
+  end
+  PASS.blank = info
+  return info
+end
+
+local IDX, NUM = obj.index, obj.num
+local remapped = false
+if skip_space == 1 and obj.getoption("multi_object") and obj.num > 0 then
+  local info = blank_info()
+  if info then
+    if info.map:sub(obj.index + 1, obj.index + 1) == "1" then return end
+    IDX, NUM = info.before[obj.index + 1] or info.total, info.total
     remapped = true
   else
     local wk = "IndividualDelay_H:blankwarn:" .. (obj.scene_id or 0) .. ":" .. obj.layer
@@ -292,25 +345,53 @@ local delayed_time = nil      -- 遅れた時刻（範囲に収める前）。�
 -- v1.12: フィルタ効果（座標・回転・拡大率・透明度）の値も、遅らせた時刻で読んで差し替える。
 -- 座標・回転は差（遅らせた値 − 今の値）を足し、拡大率・透明度は比を掛ける。同じ効果が複数あれば全部。
 -- obj.getvalue(効果, 項目, 時刻) は対象が無いと「戻り値なし」なので、いったん変数に受けてから tonumber する
+local function eff_read(P, ename, item, t)
+  local v
+  if P then v = obj.getvalue(P, ename, item, t) else v = obj.getvalue(ename, item, t) end
+  return tonumber(v)
+end
+
+-- 戻り値: 見つけた効果ごとの値の表と、その効果の名前の表
 local function eff_values(P, name, items, defaults, t)
-  local out = {}
-  local function rd(ename, item)
-    local v
-    if P then v = obj.getvalue(P, ename, item, t) else v = obj.getvalue(ename, item, t) end
-    return tonumber(v)
-  end
+  local out, names = {}, {}
   for i = 0, 15 do
     local ename = name .. ":" .. i
-    local first = rd(ename, items[1])
+    local first = eff_read(P, ename, items[1], t)
     if first == nil and i == 0 then
       ename = name
-      first = rd(ename, items[1])
+      first = eff_read(P, ename, items[1], t)
     end
     if first == nil then break end
     local vals = { first }
-    for j = 2, #items do vals[j] = rd(ename, items[j]) or defaults[j] end
+    for j = 2, #items do vals[j] = eff_read(P, ename, items[j], t) or defaults[j] end
     out[#out + 1] = vals
+    names[#names + 1] = ename
     if ename == name then break end
+  end
+  return out, names
+end
+
+-- v1.36.2: 今の時刻の効果の値はどの個別オブジェクトでも同じなので、先に呼ばれたものが読んで使い回す
+local function eff_now(P, name, items, defaults, now)
+  local key = tostring(P) .. ":" .. name
+  local e = PASS.effects[key]
+  if e == nil then
+    local vals, names = eff_values(P, name, items, defaults, now)
+    e = { vals = vals, names = names }
+    PASS.effects[key] = e
+  end
+  return e.vals, e.names
+end
+
+-- 今の時刻で見つけた効果を、個別オブジェクトの遅らせた時刻 t で読む（効果が無ければ何も読まない）
+local function eff_at(P, names, items, defaults, t)
+  local out = {}
+  for i = 1, #names do
+    local first = eff_read(P, names[i], items[1], t)
+    if first == nil then break end
+    local vals = { first }
+    for j = 2, #items do vals[j] = eff_read(P, names[i], items[j], t) or defaults[j] end
+    out[i] = vals
   end
   return out
 end
@@ -320,11 +401,11 @@ local function apply_effects(P, id, now, magp, magr)
   local found = 0
   local xyz = { "X", "Y", "Z" }
   local zero = { 0, 0, 0 }
-  local a, b
+  local a, b, names
   -- v1.35: OFF にした動き（遅らせる動きの設定）のフィルタ効果は読まない
   if DO_COORD then
-    a = eff_values(P, "座標", xyz, zero, now)
-    b = eff_values(P, "座標", xyz, zero, id)
+    a, names = eff_now(P, "座標", xyz, zero, now)
+    b = eff_at(P, names, xyz, zero, id)
     found = found + #a
     for i = 1, math.min(#a, #b) do
       obj.ox = obj.ox + (b[i][1] - a[i][1]) * magp
@@ -333,8 +414,8 @@ local function apply_effects(P, id, now, magp, magr)
     end
   end
   if DO_ROT then
-    a = eff_values(P, "回転", xyz, zero, now)
-    b = eff_values(P, "回転", xyz, zero, id)
+    a, names = eff_now(P, "回転", xyz, zero, now)
+    b = eff_at(P, names, xyz, zero, id)
     found = found + #a
     for i = 1, math.min(#a, #b) do
       obj.rx = obj.rx + (b[i][1] - a[i][1]) * magr
@@ -343,8 +424,8 @@ local function apply_effects(P, id, now, magp, magr)
     end
   end
   if DO_SCALE then
-    a = eff_values(P, "拡大率", { "拡大率" }, { 100 }, now)
-    b = eff_values(P, "拡大率", { "拡大率" }, { 100 }, id)
+    a, names = eff_now(P, "拡大率", { "拡大率" }, { 100 }, now)
+    b = eff_at(P, names, { "拡大率" }, { 100 }, id)
     found = found + #a
     if #a > 0 then
       local fn, fp = 1, 1
@@ -353,8 +434,8 @@ local function apply_effects(P, id, now, magp, magr)
     end
   end
   if DO_ALPHA then
-    a = eff_values(P, "透明度", { "透明度" }, { 0 }, now)
-    b = eff_values(P, "透明度", { "透明度" }, { 0 }, id)
+    a, names = eff_now(P, "透明度", { "透明度" }, { 0 }, now)
+    b = eff_at(P, names, { "透明度" }, { 0 }, id)
     found = found + #a
     if #a > 0 then
       local fn, fp = 1, 1
@@ -408,15 +489,9 @@ end
  -- v1.11: 読む先の値が無いときは動かさない（原作はここで nil の計算の例外になる）。
  -- 親レイヤーにオブジェクトが無い（空きの番号）・フィルタオブジェクト（標準描画の値を持たない）のとき。強化デバッグ edg_1
  -- （表に nil を入れると詰まって見落とすので 1 つずつ見る。値を 0 個返すこともあるので、変数に受けてから型を見る）
- -- v1.20: 読めるかは個別オブジェクトのどれでも同じ答えなので、先頭（IDX==0）で調べて同じフレームの残りは使い回す
- local rkey = "IndividualDelay_H:readable:" .. obj.layer .. ":" .. L .. ":" .. mode
- local rstamp = string.format("%.6f", obj.time)
- local readable
- local cached = global[rkey]
- if cached ~= nil and IDX ~= 0 then
-   local st, r = cached:match("^(%S-)|(%d)$")
-   if st == rstamp then readable = (r == "1") end
- end
+ -- v1.20: 読めるかは個別オブジェクトのどれでも同じ答えなので、先に呼ばれたものが調べて同じ描画の残りは使い回す（v1.36.2 で表に移した）
+ local rkey = L .. ":" .. mode
+ local readable = PASS.readable[rkey]
  if readable == nil then
    readable = true
    for _, k in ipairs({ "x", "y", "z", "rx", "ry", "rz", "zoom", "alpha", "aspect" }) do
@@ -425,11 +500,11 @@ end
    end
    if readable and mode=="counter" then
      for _, k in ipairs({ "rx", "ry", "rz", L.."zoom", L.."alpha" }) do
-       local v = gv(k)
+       local v = now_value(k)
        if type(v) ~= "number" then readable = false break end
      end
    end
-   global[rkey] = rstamp .. "|" .. (readable and "1" or "0")
+   PASS.readable[rkey] = readable
  end
  -- フィルタ効果の値を読む先: 親レイヤーが別のレイヤーならそのレイヤー、自分なら指定なし
  local EP = nil
@@ -455,9 +530,9 @@ do
  local x,y,z=obj.ox, obj.oy, obj.oz
 
  if mode=="counter" then
-   rx,ry,rz = -gv("rx")+obj.rx,-gv("ry")+obj.ry,-gv("rz")+obj.rz
-   alpha = obj.alpha*100/gv(L.."alpha")/100
-   zoom=obj.zoom*100/gv(L.."zoom")
+   rx,ry,rz = -now_value("rx")+obj.rx,-now_value("ry")+obj.ry,-now_value("rz")+obj.rz
+   alpha = obj.alpha*100/now_value(L.."alpha")/100
+   zoom=obj.zoom*100/now_value(L.."zoom")
    x,y,z=obj.ox-obj.x, obj.oy-obj.y, obj.oz-obj.z
  end
 
@@ -467,10 +542,12 @@ do
    obj.oy=y+gv(L.."y",id)*magp
    obj.oz=z+gv(L.."z",id)*magp
  end
+ local drx, dry, drz       -- 遅らせた回転（グループ回転でも使う。同じ値を 2 回読まない）
  if DO_ROT then
-   obj.rx=rx+gv(L.."rx",id)*magr
-   obj.ry=ry+gv(L.."ry",id)*magr
-   obj.rz=rz+gv(L.."rz",id)*magr
+   drx=rx+gv(L.."rx",id)*magr
+   dry=ry+gv(L.."ry",id)*magr
+   drz=rz+gv(L.."rz",id)*magr
+   obj.rx, obj.ry, obj.rz = drx, dry, drz
  end
  if DO_SCALE then
    obj.zoom  = zoom*gv(L.."zoom",id)/100
@@ -494,7 +571,7 @@ do
    end
    -- 回転を遅らせないときは、今の回転（obj.rx など）で回す
    local arx, ary, arz = obj.rx, obj.ry, obj.rz
-   if DO_ROT then arx, ary, arz = rx+gv(L.."rx",id)*magr, ry+gv(L.."ry",id)*magr, rz+gv(L.."rz",id)*magr end
+   if DO_ROT then arx, ary, arz = drx, dry, drz end
    obj.ox,obj.oy,obj.oz = ROT(obj.ox,obj.oy,obj.oz, math.rad(arx) , math.rad(ary) ,math.rad(arz))
   end
 
@@ -552,12 +629,14 @@ local Random      = random/100
 local Timeshake   = shake_amt/10
 local Index       = IDX
 if fullrand==1 then Index=Index+1 end
-local zoom = obj.getvalue("zoom")/100
+local zoom = (tonumber(now_value("zoom")) or 100)/100   -- 戻り値なしは 100（v1.36.1）
 if obj.getoption("multi_object") then
  if(check0)then
   Index = NUM-Index
  end
- if(DN==1)then
+ if NUM <= 1 then
+  Index = 0              -- 1 つだけなら順番の差は無い（v1.36.1。以前は NUM-1 = 0 で割っていた）
+ elseif(DN==1)then
    if(Order2==0 or Order2=="debug")then
     Index = Index/(NUM-1) *10
    else
@@ -650,7 +729,9 @@ local function get_marks()
   if MARKS ~= nil then return MARKS end
   MARKS = false
   if not (obj.getoption("multi_object") and obj.num > 0) then return false end
-  local tx = read_body()
+  local slot = remapped and "1" or "0"
+  if PASS.marks[slot] ~= nil then MARKS = PASS.marks[slot]; return MARKS end
+  local tx = body_text()
   local packed = nil
   if type(tx) == "string" then
     local head = tx .. "\0" .. (remapped and "1" or "0") .. "S\0"   -- v1.34: 表の形（空白の欄を足した）の印
@@ -671,6 +752,7 @@ local function get_marks()
       global[wk] = "1"
       print("@warn", "[個別遅延_H] 追加遅延の 行頭・読点・句点・空白: テキストを読めないか、文字数が個別オブジェクトの数と合わないので、番号だけで動かします")
     end
+    PASS.marks[slot] = false
     return false
   end
   local fields = {}
@@ -680,6 +762,7 @@ local function get_marks()
     fields[#fields + 1] = nums
   end
   MARKS = { L = fields[1] or {}, R = fields[2] or {}, P = fields[3] or {}, B = fields[4] or {}, S = fields[5] or {} }
+  PASS.marks[slot] = MARKS
   return MARKS
 end
 -- 自分が通り過ぎた位置の数。順に動くときは番号 p 以降、逆順では p より前が通り過ぎる
@@ -695,9 +778,15 @@ end
 -- 番号の i 番目には秒数の i 番目を組にする。秒数が足りない番号は最後の秒数を使う。
 -- 行頭などの言葉は、位置を 1 つ通り過ぎるたびに 1 回分の秒数を足す（組にする秒数は言葉 1 つにつき 1 つ）
 local function extra_delay()
-  local secs = parse_extra(extra_sec, true)
+  -- v1.36.2: 2 欄の文字列の解析は、欄の値が同じあいだ 1 回だけ
+  if PASS.xat == nil or PASS.xat_raw ~= extra_at or PASS.xsec_raw ~= extra_sec then
+    PASS.xsec = parse_extra(extra_sec, true)
+    PASS.xat = parse_extra(extra_at, false, true)
+    PASS.xat_raw, PASS.xsec_raw = extra_at, extra_sec
+  end
+  local secs = PASS.xsec
   local total = 0
-  for i, v in ipairs(parse_extra(extra_at, false, true)) do
+  for i, v in ipairs(PASS.xat) do
     local sec = secs[i] or secs[#secs] or 0
     if type(v) == "number" then
       if v > 0 and Rank >= v then total = total + sec end
@@ -763,10 +852,12 @@ end
 
 if Order1==0 then
   if obj.getoption("multi_object") then Rank = check0 and (NUM - IDX) or (IDX + 1) end
+  -- 補正の時間。補正が 0 なら 0 のまま（番号 0 のときの 0/0 を避ける。v1.36.1）
+  local function correction(c) if c == 0 then return 0 end return c*NUM/Index end
   Delay_id(
   mode_delay(DSPAN),
-  Correct_in*NUM/Index ,             -- in補正
-  Correct_out*NUM/Index,             -- out補正
+  correction(Correct_in),             -- in補正
+  correction(Correct_out),            -- out補正
   Pattern + Order2,                      -- 行動パターン(index)
   magp,magr,
   parent,
@@ -777,33 +868,40 @@ if Order1==0 then
 
 else
 
- if IDX==0 then XX,YY=X,Y end
+ -- 位置の基準は最初の個別オブジェクトの位置。同じオブジェクトの残りの個別オブジェクトに持ち回る（v1.36.1 で表にした）
+ if type(IndividualDelay_H_base) ~= "table" then IndividualDelay_H_base = {} end
+ local bkey = (obj.scene_id or 0) .. ":" .. obj.layer
+ if IDX==0 then IndividualDelay_H_base[bkey] = { X, Y } end
+ local base = IndividualDelay_H_base[bkey] or { X, Y }
+ local XX, YY = base[1], base[2]
+ -- 基準の位置が 0 のときは順番の差を付けない（以前は 0 で割っていた）
+ local function ratio(num, den) if den == 0 then return 0 end return num / den end
 
  local CR=1
  if obj.getoption("multi_object") then
   if not (check0) then
    if        Order1==1 then
-        Pattern = math.abs(XX+obj.ox-obj.cx*zoom) / math.abs(XX)/2    --左
+        Pattern = ratio(math.abs(XX+obj.ox-obj.cx*zoom), math.abs(XX))/2    --左
       elseif Order1==2 then
-         Pattern = math.abs(-YY+obj.oy-obj.cy*zoom) / math.abs(YY)/2  --下
+         Pattern = ratio(math.abs(-YY+obj.oy-obj.cy*zoom), math.abs(YY))/2  --下
       elseif Order1==3 then
-        Pattern = math.abs(X) / math.abs(XX)              --外縦
+        Pattern = ratio(math.abs(X), math.abs(XX))        --外縦
       elseif Order1==4 then
-        Pattern = math.abs(Y) / math.abs(YY)              --外横
+        Pattern = ratio(math.abs(Y), math.abs(YY))        --外横
       elseif Order1==5 then
-        Pattern = math.sqrt(X^2+Y^2) / math.sqrt((XX)^2+(YY)^2)
+        Pattern = ratio(math.sqrt(X^2+Y^2), math.sqrt((XX)^2+(YY)^2))
    end
   else
    if        Order1==1 then
-        Pattern = math.abs(-XX+obj.ox-obj.cx*zoom) / math.abs(XX)/2  --右
+        Pattern = ratio(math.abs(-XX+obj.ox-obj.cx*zoom), math.abs(XX))/2  --右
       elseif Order1==2 then
-        Pattern = math.abs(YY+obj.oy-obj.cy*zoom) / math.abs(YY)/2   --下
+        Pattern = ratio(math.abs(YY+obj.oy-obj.cy*zoom), math.abs(YY))/2   --下
       elseif Order1==3 then
-        Pattern = 1-math.abs(X) / math.abs(XX)           --中縦
+        Pattern = 1-ratio(math.abs(X), math.abs(XX))     --中縦
       elseif Order1==4 then
-        Pattern = 1-math.abs(Y) / math.abs(YY)           --中横
+        Pattern = 1-ratio(math.abs(Y), math.abs(YY))     --中横
       elseif Order1==5 then
-        Pattern = 1-math.sqrt(X^2+Y^2) / math.sqrt((XX)^2+(YY)^2)      --内
+        Pattern = 1-ratio(math.sqrt(X^2+Y^2), math.sqrt((XX)^2+(YY)^2))      --内
    end
   end
   -- 配り方（v1.10）: 位置の順位は 0〜1 なので、そのまま写す
@@ -812,7 +910,7 @@ else
  end
 
 
- if IDX==NUM-1 then XX,YY=nil,nil end
+ if IDX==NUM-1 then IndividualDelay_H_base[bkey] = nil end
 
   if random>0 then
    Pattern = Pattern + obj.rand(000,1000,IDX,seed)*Random * Delaytime/100
@@ -855,9 +953,7 @@ end
 
 
 
- local PT=order
- OrderNN=PT
- PTNN=(Pattern + Order2)
+ local PTNN=(Pattern + Order2)   -- 順番の表示で使う
 
 if dbg==1 then
  local PTND = PTNN*Delaytime/100
@@ -916,20 +1012,14 @@ obj.setoption("drawtarget","framebuffer")
 
 -- 遅れた時刻が最後の中間点に届いた個別オブジェクトを消す（その先は終点まで動かない）
 if hide_last == 1 and delayed_time ~= nil then
-  -- v1.20: 最後の中間点の時刻も個別オブジェクトによらないので、先頭で調べて同じフレームの残りは使い回す
-  local kkey = "IndividualDelay_H:lastkey:" .. obj.layer .. ":" .. tostring(parent)
-  local kstamp = string.format("%.6f", obj.time)
-  local tk, hit = nil, false
-  local kc = global[kkey]
-  if kc ~= nil and IDX ~= 0 then
-    local st, v = kc:match("^(%S-)|(%S-)$")
-    if st == kstamp then hit = true; tk = tonumber(v) end
+  -- v1.20: 最後の中間点の時刻も個別オブジェクトによらないので、先に呼ばれたものが調べて同じ描画の残りは使い回す（v1.36.2 で表に移した）
+  local pkey = tostring(parent)
+  local tk = PASS.lastkey[pkey]
+  if tk == nil then
+    tk = last_key_time(parent) or false
+    PASS.lastkey[pkey] = tk
   end
-  if not hit then
-    tk = last_key_time(parent)
-    global[kkey] = kstamp .. "|" .. (tk and string.format("%.9f", tk) or "none")
-  end
-  if tk ~= nil and delayed_time >= tk - 1e-6 then
+  if tk and delayed_time >= tk - 1e-6 then
     obj.alpha = 0
   end
 end

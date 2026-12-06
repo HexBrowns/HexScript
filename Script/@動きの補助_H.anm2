@@ -1,0 +1,155 @@
+--[[
+動きの補助_H v1.0.0 by HexBrowns
+HexBrowns Non-Commercial License 1.0
+
+Copyright (c) 2026 HexBrowns
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this
+software and associated documentation files (the "Software"), to use, copy, modify,
+merge, publish and distribute the Software, as long as the Software and modified
+versions of it are not commercialized.
+
+Commercializing means selling the Software or a modified version of it, or bundling
+it with a paid product or service.
+
+Using the Software to produce videos, images and other works is permitted, including
+works for which the user receives payment or revenue.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+  自動方向     : 中間点で動くオブジェクトを、進む向きに合わせて Z 軸回転させる（After Effects の自動方向）
+
+  値を渡す・値を受け取る（シーンオブジェクトの外から中へ値を渡す）は 2026-10-12 に外した。本体はシーンオブジェクトの
+  中を外より先に描くので、global では値が届かない（AI/scripts/動きの補助_H/issues/20261012_value_pass_not_reaching_scene.md）。
+  代わりは EditScript_H のエッセンシャルプロパティ（シーンをシーンオブジェクトごとに複製して値を書く）
+
+仕様: AI/specifications/20261012_動きの補助_H_spec.md
+検証器: AI/scripts/動きの補助_H/verify_motion_helpers.py
+※このコメント内で行頭に 「＠」 を置かないこと（ファイル名が @ 始まりなので節の区切りになる）
+]]
+
+@自動方向
+--information:自動方向@動きの補助_H v1.0.0 by HexBrowns
+--label:HexScript
+--track@offset:向きのずれ,-360,360,0,0.01
+--track@look:前後を見るフレーム数,0.1,30,1,0.1
+--track@still_speed:止まったとみなす速さ,0,50,0.1,0.01
+--select@still_mode:止まったとき=0,直前の向きを保つ=0,回さない=1
+--check@flip:反転,0
+
+-- 標準描画の X / Y を今の時刻の前後で読み、その差の向き（atan2）を Z 軸回転に足す。
+-- 向きは 2 点の差（ベクトル）から 1 回だけ求め、角度どうしを平均しない。
+-- そのため -180 と 180 の境をまたいでも、隣のフレームと向きが飛ばない。
+-- 状態を持たない（global を使わない）ので、シークしてもプレビューと出力で同じ絵になる。
+
+-- 止まっている間に「直前の向き」を探しに戻るフレーム数の上限（30fps で 10 秒）
+local SCAN_LIMIT = 300
+
+local fps = tonumber(obj.framerate) or 0
+if fps <= 0 then
+  return
+end
+
+-- このオブジェクト自身の開始・終了。obj.getvalue("frame_s") はグループ制御経由でも配下の値を返し、
+-- 変数の obj.frame_s はグループ制御経由ではグループ制御の開始になる（実機、検証 LAP。au2-lua-pitfalls）。
+-- 戻り値なしで止まらないよう、呼び出しを括弧で囲んで 1 値にする
+local fs = tonumber((obj.getvalue("frame_s")))
+local fe = tonumber((obj.getvalue("frame_e")))
+local t_end
+if fs ~= nil and fe ~= nil and fe >= fs then
+  t_end = (fe - fs) / fps
+else
+  t_end = math.max((tonumber(obj.totalframe) or 1) - 1, 0) / fps
+end
+
+-- 今の時刻をこのオブジェクトの先頭からの秒にする。直接掛けたときは 0、
+-- グループ制御経由では obj.time がグループ制御の先頭からなので、配下の開始の遅れの分を引く
+local shift = 0
+if fs ~= nil and tonumber(obj.frame_s) ~= nil then
+  shift = (tonumber(obj.frame_s) - fs) / fps
+end
+local t_now = (tonumber(obj.time) or 0) + shift
+
+local h = math.max(tonumber(look) or 1, 0.1) / fps
+local threshold = math.max(tonumber(still_speed) or 0, 0)
+
+-- 終点より後を読むと直線で延びる（au2-lua-pitfalls）ので、読む時刻はオブジェクトの中に収める
+local function clamp_t(t)
+  if t < 0 then
+    return 0
+  elseif t > t_end then
+    return t_end
+  end
+  return t
+end
+
+local function pos_at(t)
+  local x = tonumber((obj.getvalue("x", t)))
+  local y = tonumber((obj.getvalue("y", t)))
+  return x, y
+end
+
+-- 時刻 t の進む向き（度。0 = 右、90 = 下）。動きが小さければ nil
+local function dir_at(t)
+  local t0, t1 = clamp_t(t - h), clamp_t(t + h)
+  if t1 - t0 <= 0 then
+    return nil
+  end
+  local x0, y0 = pos_at(t0)
+  local x1, y1 = pos_at(t1)
+  if x0 == nil or y0 == nil or x1 == nil or y1 == nil then
+    return nil
+  end
+  local dx, dy = x1 - x0, y1 - y0
+  -- 1 フレームあたりの移動量（ピクセル）
+  local speed = math.sqrt(dx * dx + dy * dy) / ((t1 - t0) * fps)
+  if speed <= threshold or speed < 1e-6 then
+    return nil
+  end
+  return math.deg(math.atan2(dy, dx))
+end
+
+local angle = dir_at(t_now)
+if angle == nil and tonumber(still_mode) == 0 then
+  local step = 1 / fps
+  -- 直前に動いていたときの向き
+  for k = 1, SCAN_LIMIT do
+    local t = t_now - k * step
+    if t + h <= 0 then
+      break
+    end
+    angle = dir_at(t)
+    if angle ~= nil then
+      break
+    end
+  end
+  -- まだ動き出していなければ、最初に動く向き（動き出しの瞬間に向きが跳ねない）
+  if angle == nil then
+    for k = 1, SCAN_LIMIT do
+      local t = t_now + k * step
+      if t - h >= t_end then
+        break
+      end
+      angle = dir_at(t)
+      if angle ~= nil then
+        break
+      end
+    end
+  end
+end
+
+-- 向きが無い（動かない・止まったときは回さない）なら何も足さない
+if angle == nil then
+  return
+end
+
+if flip == 1 or flip == true then
+  angle = angle + 180
+end
+angle = angle + (tonumber(offset) or 0)
+obj.rz = obj.rz + angle

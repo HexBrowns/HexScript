@@ -1,0 +1,1115 @@
+--[[
+HexBrowns Non-Commercial License 1.0
+
+Copyright (c) 2026 HexBrowns
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this
+software and associated documentation files (the "Software"), to use, copy, modify,
+merge, publish and distribute the Software, as long as the Software and modified
+versions of it are not commercialized.
+
+Commercializing means selling the Software or a modified version of it, or bundling
+it with a paid product or service.
+
+Using the Software to produce videos, images and other works is permitted, including
+works for which the user receives payment or revenue.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+距離場_H - Jump Flooding Algorithm で作った距離場（最寄りの輪郭画素の座標）を使う部品群
+
+  距離の縁取り   : 外側に、輪郭からの距離で決まる縁
+  距離の内側光   : 内側に、輪郭からの距離で減る光
+  太らせと痩せ   : 距離のしきい値でアルファを太らせる・痩せさせる（角が丸く溶ける）
+  色の塗り延ばし : 外側を、最寄りの輪郭画素の色で塗り延ばす
+  背景色で変わる縁取り : 外側の縁を、その画素の下にある背景の明るさで切り替える（明るい背景には暗い縁、暗い背景には明るい縁）
+  輪郭ノイズ     : 内側を、輪郭の近くは密で奥ほどまばらな粒にする
+
+距離場を作る処理は Script/EffectUtils_DistanceField.lua にまとめ、JFA のシェーダーは「距離の縁取り」の節に置く
+（ほかの節からは "ps_df_step" に節名とスクリプト名を付けて呼ぶ）。
+v1.01: 段数 0（全段）のとき、画像の大きさでなく各節が使う距離（縁の太さ・光の幅・太らせ量）に届く分だけ段を回す。
+文字ごとの個別オブジェクトのような小さい画像でも、縁取りの段が 8 回から 4 回ほどに減る。絵は同じ（verify_jfa.py の 7）。
+「段数」を途中で止めると、遠くの種が届かずブロック状の誤ったボロノイの模様が残る。演出として使える。
+検証器: AI/scripts/距離場_H/verify_jfa.py
+v1.02: 「背景色で変わる縁取り」を足した。背景は「レイヤー」(obj.load) か「下の画面」(framebuffer) から読み、縁の画素ごとに明るさを測って
+縁の色を 2 色の間で切り替える。回転と効果による移動は見ない（キーイング_H の光の回り込みと同じ）。
+この節の縁は「縁のX・縁のY」で元の絵に対してずらせる（元の絵は動かない。ドロップシャドウのような影になる）。縁の濃さは「透明度(%)」（0 が不透明）。
+検算: AI/scripts/距離場_H/verify_bg_stroke.py
+v1.03.0: 動かさない値をトラックバーから変数項目（--value@）に移した。対象は全節の「しきい値」「段数(0で全段)」と「背景色で変わる縁取り」の「背景のレイヤー(相対)」。
+項目名は同じなので保存値は引き継がれる。変数項目は式として読まれ文字列にもなりうるので、使う前に tonumber にして、旧トラックの範囲（しきい値 1〜100・段数 0〜16・背景のレイヤー -100〜100）に収める。
+中間点・イージングは使えなくなった（制作中の作品では全部が静的な値だった）。検算: AI/scripts/距離場_H/verify_dfl_judge.py ほか。
+v1.04.0:
+  「距離の縁取り」の種を、アルファがしきい値を通る境界の小数の位置に合わせた（ps_df_seed_sub）。アンチエイリアスやぼけた縁で、
+  縁取りの外の端が最大 0.5 px ずれて段になるのが減る。輪郭が 0 と 1 だけの形と、一様な半透明の鋭い形は前の版と同じ絵。
+  ほかの節の種は前のまま（ps_df_seed）。
+  「背景色で変わる縁取り」はオブジェクトの Z 軸回転を反映して背景を読む（回転 0 は前の版と同じ絵）。
+  同じ節に「プレビューモード」（既定オン。編集画面のプレビューだけ、背景の明るさを縦横 1/2・タップ半分で測る。出力は通常の品質）を足した。
+  検算: AI/scripts/距離場_H/verify_jfa.py・verify_bg_stroke.py・verify_dfl_judge.py
+v1.05.0:
+  「輪郭ノイズ」を足した（フィルタ効果。フィルタオブジェクトにも使える）。アルファの境界からの内側距離で決まる確率で元の画素を残し、
+  残さない画素は「背景色」（指定なしは元の色）を「背景の透明度」で置く。形の外としきい値未満の画素は元のまま。
+  確率は輪郭で「縁の密度」、幅より奥で「奥の密度」。「粒を毎フレーム変える」は「粒を変える間隔(f)」ごとに並びを変える。幅は px か、
+  画像の中で境界から最も遠い点までの内側距離を 100% とする %。「プレビューモード」は編集画面のプレビューだけ距離場を縦横 1/2 で作る。
+  ほかの節の処理は前のまま。距離場の共有モジュールに build_half を足した。
+  検算: AI/scripts/距離場_H/verify_contour_noise.py
+
+※このコメント内で行頭に @ を置かないこと（セクションの区切りになる）。
+]]
+
+@距離の縁取り
+--information:距離の縁取り@距離場_H v1.05.0 by HexBrowns
+--label:HexScript
+--filter
+--track@width:太さ,0,1000,10,0.1
+--track@soft:ぼかし幅,0,500,1,0.1
+--color@color1:縁の色,0x000000
+--check@use_grad:距離で色を変える,0
+--color@color2:外側の色,0xffffff
+--hide@color2:use_grad==0
+--track@opacity:不透明度,0,100,100,0.1
+--check@stroke_only:縁だけにする,0
+--group:詳細設定,false
+--value@threshold:しきい値,50
+--value@jfa_steps:段数(0で全段),0
+--group
+--[[pixelshader@ps_df_seed:
+// 種を置く。内側（a >= threshold）のうち 4 近傍に外側がある画素に自分の座標を入れ、ほかは「種なし」にする。
+// 出力: R, G = 座標 / 64 の商、B, A = 余り。種なしは R = G = -1（EffectUtils_DistanceField.lua の説明）
+Texture2D src : register(t0);
+cbuffer P : register(b0) {
+    float2 img_size;
+    float threshold;
+    float oob_inside;
+};
+float4 ps_df_seed(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    int2 sz = int2(img_size);
+    int2 last = sz - int2(1, 1);
+    float4 none_v = float4(-1.0, -1.0, 0.0, 0.0);
+    float a = src.Load(int3(ip, 0)).a;
+    if (a < threshold) return none_v;
+
+    int2 q0 = ip + int2(1, 0);
+    int2 q1 = ip + int2(-1, 0);
+    int2 q2 = ip + int2(0, 1);
+    int2 q3 = ip + int2(0, -1);
+    float in0 = (src.Load(int3(clamp(q0, int2(0, 0), last), 0)).a >= threshold) ? 1.0 : 0.0;
+    float in1 = (src.Load(int3(clamp(q1, int2(0, 0), last), 0)).a >= threshold) ? 1.0 : 0.0;
+    float in2 = (src.Load(int3(clamp(q2, int2(0, 0), last), 0)).a >= threshold) ? 1.0 : 0.0;
+    float in3 = (src.Load(int3(clamp(q3, int2(0, 0), last), 0)).a >= threshold) ? 1.0 : 0.0;
+    in0 = (q0.x > last.x) ? oob_inside : in0;
+    in1 = (q1.x < 0) ? oob_inside : in1;
+    in2 = (q2.y > last.y) ? oob_inside : in2;
+    in3 = (q3.y < 0) ? oob_inside : in3;
+    if (min(min(in0, in1), min(in2, in3)) > 0.5) return none_v;
+
+    float2 p = float2(ip);
+    float2 hi = floor(p / 64.0);
+    return float4(hi, p - hi * 64.0);
+}
+]]
+--[[pixelshader@ps_df_seed_sub:
+// 距離の縁取り用の種。種を置く画素は ps_df_seed と同じで、座標だけを画素の中心からアルファの境界（しきい値を通る所）の側へ小数でずらす。
+// ps_df_stroke は「境界は種の 0.5 px 外」と読むので、画素の中心から境界までの距離が h なら、外向きに h - 0.5 ずらす。
+//   傾き: 軸ごとに、低い方の隣との差。h = (a - threshold) / |傾き|（0〜1）
+//   両隣が外側の軸（幅 1 px の線）は法線に使わず、線の中央へ (t_r - t_l) / 2 ずらす（t = その隣の側でしきい値を通る所までの割合）
+//   重み: 外側の隣に半端なアルファがあるか、自分が反対側の隣より薄いときだけずらす。
+//         輪郭が 0 と 1 だけの形と、一様な半透明の鋭い形は重み 0 で、ps_df_seed と同じ種になる
+// 出力の形は ps_df_seed と同じ（小数は余りの側に入る。half の刻みは 1/32 px 以下）
+// 正本: 写しは AI/scripts/距離場_H/verify_jfa.py の seed_sub（直すときは両方）
+Texture2D src : register(t0);
+cbuffer P : register(b0) {
+    float2 img_size;
+    float threshold;
+    float oob_inside;
+};
+float4 ps_df_seed_sub(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    int2 sz = int2(img_size);
+    int2 last = sz - int2(1, 1);
+    float4 none_v = float4(-1.0, -1.0, 0.0, 0.0);
+    float a = src.Load(int3(ip, 0)).a;
+    if (a < threshold) return none_v;
+
+    // 4 近傍のアルファ。画像の外は oob_inside が 1 なら内側（アルファ 1）、0 なら外側（アルファ 0）
+    float ar = (ip.x < last.x) ? src.Load(int3(ip + int2(1, 0), 0)).a : oob_inside;
+    float al = (ip.x > 0) ? src.Load(int3(ip - int2(1, 0), 0)).a : oob_inside;
+    float ad = (ip.y < last.y) ? src.Load(int3(ip + int2(0, 1), 0)).a : oob_inside;
+    float au = (ip.y > 0) ? src.Load(int3(ip - int2(0, 1), 0)).a : oob_inside;
+    bool in_r = ar >= threshold;
+    bool in_l = al >= threshold;
+    bool in_d = ad >= threshold;
+    bool in_u = au >= threshold;
+    if (in_r && in_l && in_d && in_u) return none_v;
+
+    float2 grad_v = float2(0.0, 0.0);   // 低い方（外向き）への傾き
+    float2 line_v = float2(0.0, 0.0);   // 幅 1 px の線の軸のずれ
+    if (!in_r && !in_l) {
+        line_v.x = 0.5 * ((a - threshold) / max(a - ar, 1e-6) - (a - threshold) / max(a - al, 1e-6));
+    } else {
+        grad_v.x = (ar < al) ? max(a - ar, 0.0) : -max(a - al, 0.0);
+    }
+    if (!in_d && !in_u) {
+        line_v.y = 0.5 * ((a - threshold) / max(a - ad, 1e-6) - (a - threshold) / max(a - au, 1e-6));
+    } else {
+        grad_v.y = (ad < au) ? max(a - ad, 0.0) : -max(a - au, 0.0);
+    }
+    float2 delta = line_v;
+    float gl = length(grad_v);
+    if (gl > 1e-6) {
+        float h = saturate((a - threshold) / gl);
+        delta += (h - 0.5) * (grad_v / gl);
+    }
+    float m = 0.0;
+    if (!in_r) m = max(m, max(ar, al - a));
+    if (!in_l) m = max(m, max(al, ar - a));
+    if (!in_d) m = max(m, max(ad, au - a));
+    if (!in_u) m = max(m, max(au, ad - a));
+    delta *= saturate(8.0 * m);
+
+    float2 p = float2(ip);
+    float2 hi = floor(p / 64.0);
+    return float4(hi, p - hi * 64.0 + delta);
+}
+]]
+--[[pixelshader@ps_df_step:
+// JFA の 1 段。自分と 8 方向の step_len 先が持つ種のうち、自分にいちばん近いものを持つ（同じ距離なら先に見た方）
+Texture2D fld : register(t0);
+cbuffer P : register(b0) {
+    float2 img_size;
+    float step_len;
+    float pad0;
+};
+float4 ps_df_step(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    int2 sz = int2(img_size);
+    int st = int(step_len);
+    float2 pc = float2(ip);
+    float4 best = float4(-1.0, -1.0, 0.0, 0.0);
+    float best_d = 3.0e38;
+    [loop] for (int j = -1; j <= 1; ++j) {
+        [loop] for (int i = -1; i <= 1; ++i) {
+            int2 q = ip + int2(i * st, j * st);
+            if (q.x >= 0 && q.y >= 0 && q.x < sz.x && q.y < sz.y) {
+                float4 e = fld.Load(int3(q, 0));
+                if (e.x >= 0.0) {
+                    float2 dv = e.xy * 64.0 + e.zw - pc;
+                    float dd = dot(dv, dv);
+                    if (dd < best_d) {
+                        best_d = dd;
+                        best = e;
+                    }
+                }
+            }
+        }
+    }
+    return best;
+}
+]]
+--[[pixelshader@ps_df_stroke:
+// t0 = 元の画像（乗算済み）、t1 = 距離場。縁は元の画像の下に敷く
+Texture2D src : register(t0);
+Texture2D fld : register(t1);
+cbuffer P : register(b0) {
+    float3 color1;
+    float ramp_lo;
+    float3 color2;
+    float ramp_hi;
+    float use_grad;
+    float opacity;
+    float stroke_only;
+    float threshold;
+};
+float4 ps_df_stroke(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    float4 base = src.Load(int3(ip, 0));
+    float4 e = fld.Load(int3(ip, 0));
+    bool inside = base.a >= threshold;
+    // 符号付き距離（px）。外側は正、内側は負。種はアルファの境界の 0.5 px 内側に置いてある（ps_df_seed_sub。
+    // 輪郭が 0 と 1 だけの形では内側の輪郭の画素の中心）ので、境界はそこから 0.5 外にある
+    float sd = inside ? -1.0e6 : 1.0e6;
+    if (e.x >= 0.0) {
+        float dist = length(e.xy * 64.0 + e.zw - float2(ip));
+        sd = inside ? -(dist + 0.5) : (dist - 0.5);
+    }
+    // ramp_lo 以下で 1、ramp_hi 以上で 0（Lua 側で ramp_hi - ramp_lo >= 1 にしてある）
+    float cov = saturate((ramp_hi - sd) / (ramp_hi - ramp_lo));
+    float t = saturate(sd / max(ramp_hi, 1.0));
+    float3 col = (use_grad > 0.5) ? lerp(color1, color2, t) : color1;
+    float a = cov * opacity;
+    float4 stroke = float4(col * a, a);
+    float4 under = stroke * (1.0 - base.a);
+    return (stroke_only > 0.5) ? under : base + under;
+}
+]]
+--[[pixelshader@ps_df_seed_half:
+// 縦横 1/2 の距離場の種を置く（輪郭ノイズのプレビューモード。EffectUtils_DistanceField.lua の build_half から呼ぶ）。
+// t0 = 元の画像。出力の画素 q は、元の 2x2（2q〜2q+1）のうち元の解像度で種になる画素 s を 1 つ持つ（判定は ps_df_seed と同じ）。
+// 4 画素はどれもブロックの中心 2q+0.5 から同じ距離なので、左上・右上・左下・右下の順で最初の種を選ぶ。
+// 持つ座標は 1/2 の距離場の座標 e = (s - 0.5) / 2（s = e * 2 + 0.5）。出力の形は ps_df_seed と同じで、余りに .25 / .75 が入る。
+// s の x か y が 0 のとき e は -0.25 になるので、商は 0 で止めて余りを -0.25 にする（商の x が負だと「種なし」と読まれる）。
+// 2x2 に種が無ければ R = G = -1。読むのは 2x2 の周りの 4x4 から四隅を除いた 12 画素
+// 正本: 写しは AI/scripts/距離場_H/verify_contour_noise.py の seed_half（直すときは両方）
+Texture2D src : register(t0);
+cbuffer P : register(b0) {
+    float2 img_size;
+    float threshold;
+    float oob_inside;
+};
+// 元の画素 q が内側なら 1。画像の外は oob_inside
+float sh_inside(int2 q, int2 last) {
+    float v = (src.Load(int3(clamp(q, int2(0, 0), last), 0)).a >= threshold) ? 1.0 : 0.0;
+    return (q.x < 0 || q.y < 0 || q.x > last.x || q.y > last.y) ? oob_inside : v;
+}
+float4 ps_df_seed_half(float4 pos : SV_Position) : SV_Target {
+    int2 origin = int2(pos.xy) * 2;
+    int2 last = int2(img_size) - int2(1, 1);
+    float c00 = sh_inside(origin, last);
+    float c10 = sh_inside(origin + int2(1, 0), last);
+    float c01 = sh_inside(origin + int2(0, 1), last);
+    float c11 = sh_inside(origin + int2(1, 1), last);
+    float u0 = sh_inside(origin + int2(0, -1), last);
+    float u1 = sh_inside(origin + int2(1, -1), last);
+    float d0 = sh_inside(origin + int2(0, 2), last);
+    float d1 = sh_inside(origin + int2(1, 2), last);
+    float l0 = sh_inside(origin + int2(-1, 0), last);
+    float l1 = sh_inside(origin + int2(-1, 1), last);
+    float r0 = sh_inside(origin + int2(2, 0), last);
+    float r1 = sh_inside(origin + int2(2, 1), last);
+    // 奇数の辺の端では、2x2 の片側が画像の外になる（種にしない）
+    bool has_x = origin.x + 1 <= last.x;
+    bool has_y = origin.y + 1 <= last.y;
+    bool s00 = c00 > 0.5 && min(min(c10, c01), min(l0, u0)) < 0.5;
+    bool s10 = has_x && c10 > 0.5 && min(min(r0, c11), min(c00, u1)) < 0.5;
+    bool s01 = has_y && c01 > 0.5 && min(min(c11, d0), min(l1, c00)) < 0.5;
+    bool s11 = has_x && has_y && c11 > 0.5 && min(min(r1, d1), min(c01, c10)) < 0.5;
+    if (!(s00 || s10 || s01 || s11)) return float4(-1.0, -1.0, 0.0, 0.0);
+
+    int2 off = s00 ? int2(0, 0) : (s10 ? int2(1, 0) : (s01 ? int2(0, 1) : int2(1, 1)));
+    float2 e = (float2(origin + off) - float2(0.5, 0.5)) * 0.5;
+    float2 hi = max(floor(e / 64.0), float2(0.0, 0.0));
+    return float4(hi, e - hi * 64.0);
+}
+]]
+
+local df = require("EffectUtils_DistanceField")
+-- 詳細設定の「しきい値」「段数」は変数項目（v1.03）。保存値が文字列でも数にして、旧トラックの範囲（1〜100・0〜16）に収める
+threshold = math.min(math.max(tonumber(threshold) or 50, 1), 100)
+jfa_steps = math.floor(math.min(math.max(tonumber(jfa_steps) or 0, 0), 16) + 0.5)
+
+-- 縁の外側の端: [太さ - ぼかし幅/2, 太さ + ぼかし幅/2] でなめらかに 0 へ落とす（内側の端は 0 で止める）
+local ramp_hi = width + soft * 0.5
+local ramp_lo = math.max(width - soft * 0.5, 0)
+if ramp_hi - ramp_lo < 1 then ramp_lo = ramp_hi - 1 end
+
+-- subpixel: 種をアルファの境界の小数の位置に置く（v1.04.0。この節だけ）
+local ok = df.build({ pad = ramp_hi + 2, reach = ramp_hi + 2, threshold = threshold / 100, steps = jfa_steps, subpixel = true })
+if not ok then return end
+
+local r1, g1, b1 = RGB(color1)
+local r2, g2, b2 = RGB(color2)
+obj.pixelshader("ps_df_stroke", "object", { df.CACHE_SRC, "object" }, {
+  r1 / 255, g1 / 255, b1 / 255, ramp_lo,
+  r2 / 255, g2 / 255, b2 / 255, ramp_hi,
+  use_grad, opacity / 100, stroke_only, threshold / 100,
+})
+
+@距離の内側光
+--information:距離の内側光@距離場_H v1.05.0 by HexBrowns
+--label:HexScript
+--filter
+--track@width:幅,0,1000,20,0.1
+--color@color:光の色,0xffffff
+--track@strength:強さ,0,100,100,0.1
+--select@falloff:減衰=1,線形=0,なめらか=1,指数=2
+--select@blend_mode:合成=0,通常=0,加算=1,スクリーン=2,乗算=3
+--group:詳細設定,false
+--value@threshold:しきい値,50
+--value@jfa_steps:段数(0で全段),0
+--group
+--[[pixelshader@ps_df_inner:
+// t0 = 元の画像（乗算済み）、t1 = 距離場。内側の画素に、輪郭からの距離で減る光を混ぜる。アルファは変えない
+Texture2D src : register(t0);
+Texture2D fld : register(t1);
+cbuffer P : register(b0) {
+    float3 color;
+    float width;
+    float strength;
+    float falloff;
+    float blend_mode;
+    float threshold;
+};
+float4 ps_df_inner(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    float4 base = src.Load(int3(ip, 0));
+    if (base.a <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
+    float4 e = fld.Load(int3(ip, 0));
+    // しきい値未満で色のある画素は輪郭の縁（距離 0）として扱う
+    float t = 1.0;
+    if (base.a >= threshold) {
+        t = 0.0;
+        if (e.x >= 0.0 && width > 0.0) {
+            float d_in = length(e.xy * 64.0 + e.zw - float2(ip)) + 0.5;
+            t = saturate(1.0 - d_in / width);
+        }
+    }
+    float g = t;
+    if (falloff > 1.5) {
+        g = (exp(-4.0 * (1.0 - t)) - exp(-4.0)) / (1.0 - exp(-4.0));
+    } else if (falloff > 0.5) {
+        g = t * t * (3.0 - 2.0 * t);
+    }
+    float k = g * strength;
+    float3 rgb = base.rgb / base.a;
+    float3 res = lerp(rgb, color, k);
+    if (blend_mode > 2.5) {
+        res = lerp(rgb, rgb * color, k);
+    } else if (blend_mode > 1.5) {
+        res = 1.0 - (1.0 - rgb) * (1.0 - color * k);
+    } else if (blend_mode > 0.5) {
+        res = rgb + color * k;
+    }
+    return float4(res * base.a, base.a);
+}
+]]
+
+local df = require("EffectUtils_DistanceField")
+threshold = math.min(math.max(tonumber(threshold) or 50, 1), 100)
+jfa_steps = math.floor(math.min(math.max(tonumber(jfa_steps) or 0, 0), 16) + 0.5)
+
+if strength <= 0 or width <= 0 then return end
+-- 内側だけに効くので広げない
+local ok = df.build({ pad = 0, reach = width + 2, threshold = threshold / 100, steps = jfa_steps })
+if not ok then return end
+
+local r, g, b = RGB(color)
+obj.pixelshader("ps_df_inner", "object", { df.CACHE_SRC, "object" }, {
+  r / 255, g / 255, b / 255, width,
+  strength / 100, falloff, blend_mode, threshold / 100,
+})
+
+@太らせと痩せ
+--information:太らせと痩せ@距離場_H v1.05.0 by HexBrowns
+--label:HexScript
+--filter
+--track@amount:量,-1000,1000,5,0.1
+--track@soft:なめらかさ,0,200,1,0.1
+--group:詳細設定,false
+--value@threshold:しきい値,50
+--value@jfa_steps:段数(0で全段),0
+--group
+--[[pixelshader@ps_df_offset:
+// t0 = 元の画像（乗算済み）、t1 = 距離場。符号付き距離が 量 以下の所を残す（正で太らせ、負で痩せ）。
+// 太らせた所の色は最寄りの輪郭画素の色。角は距離の等高線どおり丸くなる
+Texture2D src : register(t0);
+Texture2D fld : register(t1);
+cbuffer P : register(b0) {
+    float amount;
+    float soft;
+    float threshold;
+};
+float4 ps_df_offset(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    float4 base = src.Load(int3(ip, 0));
+    float4 e = fld.Load(int3(ip, 0));
+    bool inside = base.a >= threshold;
+    float sd = inside ? -1.0e6 : 1.0e6;
+    float4 c = base;
+    if (e.x >= 0.0) {
+        float2 s = e.xy * 64.0 + e.zw;
+        float dist = length(s - float2(ip));
+        sd = inside ? -(dist + 0.5) : (dist - 0.5);
+        if (!inside) {
+            c = src.Load(int3(int2(s), 0));
+        }
+    }
+    float na = saturate((amount - sd) / max(soft, 1.0) + 0.5);
+    float3 rgb = c.rgb / max(c.a, 1.0e-6);
+    float a = na * c.a;
+    return float4(rgb * a, a);
+}
+]]
+
+local df = require("EffectUtils_DistanceField")
+threshold = math.min(math.max(tonumber(threshold) or 50, 1), 100)
+jfa_steps = math.floor(math.min(math.max(tonumber(jfa_steps) or 0, 0), 16) + 0.5)
+
+local ok = df.build({ pad = math.max(amount, 0) + soft * 0.5 + 2, reach = math.abs(amount) + soft * 0.5 + 2,
+  threshold = threshold / 100, steps = jfa_steps })
+if not ok then return end
+
+obj.pixelshader("ps_df_offset", "object", { df.CACHE_SRC, "object" }, { amount, soft, threshold / 100 })
+
+@色の塗り延ばし
+--information:色の塗り延ばし@距離場_H v1.05.0 by HexBrowns
+--label:HexScript
+--filter
+--track@reach:範囲(0で全体),0,4000,0,0.1
+--track@fade:減衰,0,100,0,0.1
+--check@fill_only:塗り延ばした部分だけ,0
+--group:詳細設定,false
+--value@threshold:しきい値,50
+--value@jfa_steps:段数(0で全段),0
+--group
+--[[pixelshader@ps_df_extend:
+// t0 = 元の画像（乗算済み）、t1 = 距離場。外側の画素を、最寄りの輪郭画素の色（不透明）で塗る。
+// 種が届いていない画素（段数を止めたとき・輪郭が無いとき）は元のまま
+Texture2D src : register(t0);
+Texture2D fld : register(t1);
+cbuffer P : register(b0) {
+    float reach;
+    float fade;
+    float fill_only;
+    float threshold;
+};
+float4 ps_df_extend(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    float4 base = src.Load(int3(ip, 0));
+    float4 e = fld.Load(int3(ip, 0));
+    float4 fill = float4(0.0, 0.0, 0.0, 0.0);
+    if (base.a < threshold && e.x >= 0.0) {
+        float2 s = e.xy * 64.0 + e.zw;
+        float dist = length(s - float2(ip));
+        float fa = 1.0;
+        if (reach > 0.0) {
+            fa = (dist > reach) ? 0.0 : 1.0 - fade * saturate(dist / reach);
+        }
+        float4 c = src.Load(int3(int2(s), 0));
+        float3 rgb = c.rgb / max(c.a, 1.0e-6);
+        fill = float4(rgb * fa, fa);
+    }
+    float4 under = fill * (1.0 - base.a);
+    return (fill_only > 0.5) ? under : base + under;
+}
+]]
+
+local df = require("EffectUtils_DistanceField")
+threshold = math.min(math.max(tonumber(threshold) or 50, 1), 100)
+jfa_steps = math.floor(math.min(math.max(tonumber(jfa_steps) or 0, 0), 16) + 0.5)
+
+-- 範囲 0 は今の画像の中を全部塗る（広げない）。範囲があれば、その分だけ広げる
+local pad = 0
+if reach > 0 then pad = reach + 2 end
+local ok = df.build({ pad = pad, reach = reach > 0 and pad or nil, threshold = threshold / 100, steps = jfa_steps })
+if not ok then return end
+
+obj.pixelshader("ps_df_extend", "object", { df.CACHE_SRC, "object" }, { reach, fade / 100, fill_only, threshold / 100 })
+
+@背景色で変わる縁取り
+--information:背景色で変わる縁取り@距離場_H v1.05.0 by HexBrowns
+--label:HexScript
+--track@width:太さ(px),0,1000,10,0.1
+--track@soft:ぼかし幅(px),0,500,1,0.1
+--track@offset_x:縁のX(px),-1000,1000,0,0.1
+--track@offset_y:縁のY(px),-1000,1000,0,0.1
+--color@color_light:明るい背景用の縁の色,0x000000
+--color@color_dark:暗い背景用の縁の色,0xffffff
+--select@bg_src:背景=0,レイヤー=0,下の画面=1
+--value@bg_layer:背景のレイヤー(相対),-1
+--hide@bg_layer:bg_src==1
+--check@use_effect:背景の効果を含める,1
+--hide@use_effect:bg_src==1
+--track@lum_threshold:明暗の境(%),0,100,50,0.1
+--track@lum_soft:切り替えのなだらかさ(%),0,100,10,0.1
+--track@bg_blur:判定のぼかし(px),0,100,8,0.1
+--track@transparency:透明度(%),0,100,0,0.1
+--check@stroke_only:縁だけにする,0
+--check@preview_mode:プレビューモード,1
+--group:詳細設定,false
+--value@threshold:しきい値,50
+--value@jfa_steps:段数(0で全段),0
+--group
+--[[pixelshader@ps_ab_lum_h:
+// 背景を横にぼかしながら、このオブジェクトの画素の位置で読む。出力は乗算済みの背景（アルファも平均する）。
+// 出力の画素 (x, y) はオブジェクトの位置 (x, y - pad) * cell。縦のぼかし（ps_ab_lum_v）のため上下に pad 画素ずつ余分に持つ。
+// cell は出力の 1 画素がオブジェクトの何画素か（通常 1。プレビューモードは 2）。
+// 正本: @キーイング_H の ps_lw_bg_h と同じ作り（この節だけで完結させるため複製。直すときは明るさ以外の部分を見比べる。
+// 回転と cell はこの節だけ）
+// 画面座標（画面中心が原点、+X 右 / +Y 下。rot = オブジェクトの Z 軸回転の (cos, sin)）:
+//   d = (p / obj_size - 0.5) * obj_draw             （画像の中心から、回す前の画面の長さで測った位置）
+//   s = obj_pos + R(rot) * d                        （obj_pos はオブジェクトの画像の中心の画面座標、obj_draw は画面上の大きさ）
+// 背景の uv:
+//   uv = (s - bg_pos) / bg_draw + 0.5               （bg_pos・bg_draw は背景の画像の中心と画面上の大きさ）
+// タップは画像の横の軸の向きに並べる。間隔は stride（オブジェクトの画素）。重みは exp(-(k * stride)^2 / (2 * sigma^2))
+// 正本: 写しは AI/scripts/距離場_H/verify_bg_stroke.py の lum_h_pos（直すときは両方）
+Texture2D bg : register(t0);
+SamplerState smp : register(s0);
+cbuffer P : register(b0) {
+    float2 obj_pos;
+    float2 obj_draw;
+    float2 bg_pos;
+    float2 bg_draw;
+    float2 obj_size;
+    float pad;
+    float taps;
+    float stride;
+    float sigma;
+    float2 rot;
+    float cell;
+};
+float4 ps_ab_lum_h(float4 pos : SV_Position) : SV_Target {
+    float2 p = float2(pos.x, pos.y - pad) * cell;
+    float2 d = (p / obj_size - 0.5) * obj_draw;
+    float2 s = obj_pos + float2(d.x * rot.x - d.y * rot.y, d.x * rot.y + d.y * rot.x);
+    float step_x = obj_draw.x / obj_size.x * stride;
+    float sg = max(sigma, 1e-4);
+    int n = int(taps);
+    float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+    float wsum = 0.0;
+    [loop] for (int k = -n; k <= n; k++) {
+        float fk = float(k) * stride;
+        float wk = exp(-(fk * fk) / (2.0 * sg * sg));
+        float2 sk = s + rot * (float(k) * step_x);
+        acc += bg.SampleLevel(smp, (sk - bg_pos) / bg_draw + 0.5, 0) * wk;
+        wsum += wk;
+    }
+    return acc / wsum;
+}
+]]
+--[[pixelshader@ps_ab_lum_v:
+// 横にぼかした背景（乗算済み）を縦にぼかし、画素ごとの明るさを出す。出力は R = G = B = 明るさ（0〜1）、A = 1。
+// 乗算済みの平均をアルファで割って、ストレートの色の平均を出す（アルファが 1 未満の背景を黒とみなさない）。
+// アルファが 0 の画素（背景が無い所）は lum_th（明暗の境）にして、縁の色が 2 色の中央になるようにする。
+// 明るさ = sRGB の値のまま Rec.709 の係数（0.2126, 0.7152, 0.0722）
+// 正本: 写しは AI/scripts/距離場_H/verify_bg_stroke.py の bg_lum（直すときは両方）
+// pass_size は出力（cache:ab/bg）の大きさ。stride はオブジェクトの画素なので、行の数にするには cell で割る（通常 1）
+Texture2D tmp_h : register(t0);
+SamplerState smp : register(s0);
+cbuffer P : register(b0) {
+    float2 pass_size;
+    float pad;
+    float taps;
+    float stride;
+    float sigma;
+    float lum_th;
+    float cell;
+};
+float4 ps_ab_lum_v(float4 pos : SV_Position) : SV_Target {
+    float sg = max(sigma, 1e-4);
+    int n = int(taps);
+    float2 bsize = float2(pass_size.x, pass_size.y + 2.0 * pad);
+    float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+    float wsum = 0.0;
+    [loop] for (int k = -n; k <= n; k++) {
+        float fk = float(k) * stride;
+        float wk = exp(-(fk * fk) / (2.0 * sg * sg));
+        acc += tmp_h.SampleLevel(smp, float2(pos.x, pos.y + pad + fk / cell) / bsize, 0) * wk;
+        wsum += wk;
+    }
+    float4 bgc = acc / wsum;
+    float lum = lum_th;
+    if (bgc.a > 0.0001) {
+        float3 b = saturate(bgc.rgb / bgc.a);
+        lum = dot(b, float3(0.2126, 0.7152, 0.0722));
+    }
+    return float4(lum, lum, lum, 1.0);
+}
+]]
+--[[pixelshader@ps_ab_stroke:
+// t0 = 元の画像（乗算済み）、t1 = 距離場、t2 = 背景の明るさ（ps_ab_lum_v の出力。t0 と同じ大きさ。プレビューモードでは
+// 縦横 1/2 で、lum_cell = 2。そのときは補間して読む。sampler は clamp）。縁は元の画像の下に敷く。
+// 縁の色 = lerp(暗い背景用の色, 明るい背景用の色, k)。k は明るさ lum が lum_lo から lum_lo + lum_w の間で 0 から 1 へ直線で上がる
+// （lum_lo = lum_th - lum_w / 2。lum_w = 0 は段差）。距離とカバレッジの出し方は ps_df_stroke と同じ。
+// 縁だけを off（px）ずらす: 縁を描く画素 ip のカバレッジは、縁の元の位置 q = ip - off で測る
+// （iq = round(q) の画素の内外と種を使い、距離は小数のままの q から種までを測る）。iq が画像の外なら種なしの外側。
+// 元の絵（base）と明るさの読み位置（ip）はずらさない。off = (0, 0) のときは ps_df_stroke と同じ出力になる。
+// 正本: 写しは AI/scripts/距離場_H/verify_bg_stroke.py の edge_k と shifted_sd（直すときは両方）
+Texture2D src : register(t0);
+Texture2D fld : register(t1);
+Texture2D lum_map : register(t2);
+SamplerState smp : register(s0);
+cbuffer P : register(b0) {
+    float3 color_light;
+    float ramp_lo;
+    float3 color_dark;
+    float ramp_hi;
+    float lum_th;
+    float lum_w;
+    float opacity;
+    float stroke_only;
+    float threshold;
+    float2 off;
+    float lum_cell;
+};
+float4 ps_ab_stroke(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    float4 base = src.Load(int3(ip, 0));
+    // 縁の元の位置。縁は off だけずれて見えるので、画素 ip には q の縁が来る
+    float2 q = float2(ip) - off;
+    int2 iq = int2(floor(q + 0.5));
+    uint sw = 0;
+    uint sh = 0;
+    src.GetDimensions(sw, sh);
+    bool in_range = (iq.x >= 0 && iq.y >= 0 && iq.x < int(sw) && iq.y < int(sh));
+    // 符号付き距離（px）。外側は正、内側は負。種は内側の輪郭の画素の中心なので、境界はそこから 0.5 外にある。
+    // 範囲外は種なしの外側（1e6）
+    float sd = 1.0e6;
+    if (in_range) {
+        float4 base_q = src.Load(int3(iq, 0));
+        float4 e = fld.Load(int3(iq, 0));
+        bool inside = base_q.a >= threshold;
+        sd = inside ? -1.0e6 : 1.0e6;
+        if (e.x >= 0.0) {
+            float dist = length(e.xy * 64.0 + e.zw - q);
+            sd = inside ? -(dist + 0.5) : (dist - 0.5);
+        }
+    }
+    // ramp_lo 以下で 1、ramp_hi 以上で 0（Lua 側で ramp_hi - ramp_lo >= 1 にしてある）
+    float cov = saturate((ramp_hi - sd) / (ramp_hi - ramp_lo));
+    float lum = 0.0;
+    if (lum_cell > 1.5) {
+        uint lw = 0;
+        uint lh = 0;
+        lum_map.GetDimensions(lw, lh);
+        lum = lum_map.SampleLevel(smp, (float2(ip) + 0.5) / (lum_cell * float2(float(lw), float(lh))), 0).r;
+    } else {
+        lum = lum_map.Load(int3(ip, 0)).r;
+    }
+    float lum_lo = lum_th - 0.5 * lum_w;
+    float kb = saturate((lum - lum_lo) / max(lum_w, 1.0e-5));
+    float3 col = lerp(color_dark, color_light, kb);
+    float a = cov * opacity;
+    float4 stroke = float4(col * a, a);
+    float4 under = stroke * (1.0 - base.a);
+    return (stroke_only > 0.5) ? under : base + under;
+}
+]]
+
+local df = require("EffectUtils_DistanceField")
+local budget = require("EffectUtils_Budget")
+local TAG = "背景色で変わる縁取り"
+-- 「しきい値」「段数」「背景のレイヤー(相対)」は変数項目（v1.03）。保存値が文字列でも数にして、旧トラックの範囲（1〜100・0〜16・-100〜100）に収める
+threshold = math.min(math.max(tonumber(threshold) or 50, 1), 100)
+jfa_steps = math.floor(math.min(math.max(tonumber(jfa_steps) or 0, 0), 16) + 0.5)
+bg_layer = math.floor(math.min(math.max(tonumber(bg_layer) or -1, -100), 100) + 0.5)
+
+-- 背景色で変わる縁取り: 元の絵の外側に縁（距離の縁取りと同じ太さ・ぼかし）を作り、縁の各画素の色を、その画素の下にある背景の明るさで
+-- 「明るい背景用の色」と「暗い背景用の色」の間で切り替える。背景の明るさは画素ごとに測るので、文字の一部だけ明るい背景の上にあれば、
+-- 縁は部分的に白と黒になる。
+-- 縁だけを「縁のX・縁のY」（元の画像の画素。拡大率の前）ずらせる（ドロップシャドウのような影になる）。元の絵は動かない。
+-- ずらした縁の位置に合わせて、背景の明るさも縁の画素の位置で測る。オブジェクトが回転すれば縁も一緒に回る。
+-- 透明度は 0 が不透明、100 が完全に透明。
+--
+-- 背景は 2 通り（読み方は @キーイング_H の「光の回り込み」と同じ）:
+--   レイヤー  : obj.load("layer", ...) で読む。背景のレイヤーの標準描画の位置・中心・拡大率（obj.getvalue("layerN.x") 等）で画面に置く
+--   下の画面  : obj.pixelshader の resource に "framebuffer"
+-- このオブジェクトの Z 軸回転（標準描画 + 効果の回転）は、背景を読む位置に反映する（v1.04.0）。
+-- X・Y 軸回転、背景のレイヤーの回転、背景側の効果による移動、グループ制御は見ない（そのときは背景を読む位置がずれる）。
+-- 背景の明るさのマップは、領域拡張した後の画像と同じ大きさで作る（縁の太さの範囲の背景を読むため。プレビューモードでは縦横 1/2）。
+-- 背景のマップは判定のぼかしで広めにならし、細かい模様でチラつかないようにする（横→縦の 2 パス。1 方向 32 タップまで）。
+-- 背景が読めないとき（自分と同じレイヤー・範囲外・読み込み失敗・バッファの枠に収まらない）は、警告を 1 回出して効果を掛けない。
+-- バッファ: cache は cache:ab/bg（背景の明るさ）と cache:ab/tmp（横にぼかした背景。作った後すぐ 1x1 に縮めて枠を空ける）と
+-- 距離場の cache:distfield/src。レイヤーのときだけ tempbuffer に自分の画像を退避する。
+-- --filter は付けない（レイヤーを読むと画像の大きさが変わる。フィルタオブジェクトには背景の下の画面が無い）
+-- プレビューモード（v1.04.0。編集画面のプレビューだけ。出力中は gui が false）: 明るさのマップを縦横 1/2 で作り、
+-- 判定のぼかしの縦のタップ数を半分にして、縁を描くときに補間して読む。明るさを測る 2 パスの読み出しは通常の約 1/5。
+-- 距離場と縁の形は通常のまま。
+
+if obj.getinfo("filter") then return end
+
+-- 縁の外側の端: [太さ - ぼかし幅/2, 太さ + ぼかし幅/2] でなめらかに 0 へ落とす（内側の端は 0 で止める）
+local ramp_hi = width + soft * 0.5
+local ramp_lo = math.max(width - soft * 0.5, 0)
+if ramp_hi - ramp_lo < 1 then ramp_lo = ramp_hi - 1 end
+local opacity = 1 - transparency / 100
+if stroke_only == 0 and (opacity <= 0 or ramp_hi <= 0) then return end
+
+local w, h = obj.w, obj.h
+if w < 1 or h < 1 then return end
+
+-- obj.getvalue は値が無いと「戻り値なし」を返すので、ローカルで受けてから数にする（@トラックマット v1.03 と同じ）
+local function gv_num(target, default)
+  local v = obj.getvalue(target)
+  return tonumber(v) or default
+end
+
+-- このオブジェクトの画像の中心の画面座標 = 標準描画の X/Y ＋ 効果の移動（obj.ox/oy）− R(回転) × (中心 × 拡大率)。
+-- 回転は Z 軸（標準描画の値 + obj.rz。度）。回転の中心はオブジェクトの中心（cx, cy）。
+-- 領域拡張は上下左右に同じだけ広げるので、画像の中心の画面座標は広げる前後で変わらない
+local sx = gv_num("sx", 1) * (tonumber(obj.sx) or 1)
+local sy = gv_num("sy", 1) * (tonumber(obj.sy) or 1)
+if sx <= 0 or sy <= 0 then return end
+local cx = gv_num("cx", 0) + (tonumber(obj.cx) or 0)
+local cy = gv_num("cy", 0) + (tonumber(obj.cy) or 0)
+local rz = (gv_num("rz", 0) + (tonumber(obj.rz) or 0)) * math.pi / 180
+local rot_c, rot_s = math.cos(rz), math.sin(rz)
+local ox = gv_num("x", 0) + (tonumber(obj.ox) or 0) - (cx * sx * rot_c - cy * sy * rot_s)
+local oy = gv_num("y", 0) + (tonumber(obj.oy) or 0) - (cx * sx * rot_s + cy * sy * rot_c)
+
+-- df.build が広げた後の大きさ（df.build と同じ式）
+-- 領域拡張の余白: 縁の外側の端 + 2 に、縁をずらす量を足す（df.build にも同じ値を渡す）
+local want_pad = ramp_hi + 2 + math.max(math.abs(offset_x), math.abs(offset_y))
+local pad = df.fit_pad(w, h, want_pad)
+local w2, h2 = w + 2 * pad, h + 2 * pad
+
+-- 判定のぼかし（広げた後の画素）。1 方向 32 タップまで。広いときはタップの間隔を空ける
+local blur_r = math.max(0, math.min(bg_blur, 100))
+local taps = math.min(math.ceil(blur_r), 32)
+local stride = (taps > 0) and (blur_r / taps) or 0
+local sigma = math.max(blur_r * 0.5, 1e-3)
+local _, max_h = obj.getinfo("image_max")
+max_h = max_h or 16384
+local bpad = math.max(0, math.min(math.ceil(blur_r) + 1, math.floor((max_h - h2) / 2)))
+
+-- バッファの見積もり: 横にぼかした中間 + 明るさのマップ + 退避した自分、または 距離場の元画像 + 明るさのマップ + 退避した自分
+local peak = math.max(w2 * (h2 + 2 * bpad) + w2 * h2, 2 * w2 * h2) + w * h
+if not budget.check(TAG, w2, h2, peak) then return end
+
+local lum_th = lum_threshold / 100
+local lum_w = lum_soft / 100
+
+-- プレビューモード: 明るさのマップだけを縦横 1/2（1 画素がオブジェクトの cell = 2 画素）で作り、縦のパスのタップ数を半分にする。
+-- 横のパスは通常と同じ位置を読む（ここのタップも半分にすると、細かい背景で明るさの揺れが通常と大きく変わる。
+-- 縦のパスは読む元が 1/2 の行なので、半分のタップで足りる。AI/scripts/距離場_H/verify_bg_stroke.py の 11）。
+-- 通常（cell = 1）では、下の lw, lh, vtaps, vstride, pbpad は w2, h2, taps, stride, bpad と同じになる。
+-- バッファの枠の判定は通常の大きさのまま（出力で掛からない設定が、プレビューでだけ掛かって見えないようにする）
+local is_preview = (preview_mode == 1 or preview_mode == true) and obj.getoption("gui") and true or false
+local cell = is_preview and 2 or 1
+local lw, lh = math.ceil(w2 / cell), math.ceil(h2 / cell)
+local vtaps = math.ceil(taps / cell)
+local vstride = (vtaps > 0) and (blur_r / vtaps) or 0
+local pbpad = math.max(0, math.min(math.ceil(blur_r / cell) + 1, math.floor((max_h - lh) / 2)))
+
+local function bg_pass(src, bx, by, bdw, bdh, sampler)
+  obj.clearbuffer("cache:ab/tmp", lw, lh + 2 * pbpad)
+  obj.pixelshader("ps_ab_lum_h", "cache:ab/tmp", { src }, {
+    ox, oy, w2 * sx, h2 * sy,
+    bx, by, bdw, bdh,
+    w2, h2, pbpad, taps, stride, sigma,
+    rot_c, rot_s, cell,
+  }, "copy", sampler)
+  obj.clearbuffer("cache:ab/bg", lw, lh)
+  obj.pixelshader("ps_ab_lum_v", "cache:ab/bg", { "cache:ab/tmp" }, {
+    lw, lh, pbpad, vtaps, vstride, sigma, lum_th, cell,
+  }, "copy", "clamp")
+  obj.clearbuffer("cache:ab/tmp", 1, 1)
+end
+
+-- 背景の明るさを cache:ab/bg に作る。作れなければ警告を 1 回出して false（object は元のまま）
+local function build_bg()
+  if bg_src == 1 then
+    -- 下の画面は画面の大きさで画面の中心に置かれている。画面の外は端の色（clamp）
+    bg_pass("framebuffer", 0, 0, obj.screen_w, obj.screen_h, "clamp")
+    return true
+  end
+  local target = math.floor(obj.layer + bg_layer + 0.5)
+  if target < 1 or target == obj.layer then
+    budget.warn_once(TAG, "layer:" .. obj.layer .. ":" .. target,
+      "背景のレイヤー（" .. target .. "）が自分のレイヤーか範囲外なので、効果を掛けません")
+    return false
+  end
+  -- 背景のレイヤーの標準描画は obj.load の前に読む
+  local key = "layer" .. target
+  local lsx, lsy = gv_num(key .. ".sx", 1), gv_num(key .. ".sy", 1)
+  local lbx = gv_num(key .. ".x", 0) - gv_num(key .. ".cx", 0) * lsx
+  local lby = gv_num(key .. ".y", 0) - gv_num(key .. ".cy", 0) * lsy
+  -- obj.load("layer") は obj.* も読んだレイヤーの値で置き換えるので、画像と変数を退避して読んだ直後に戻す（@トラックマット と同じ）
+  local saved = {
+    obj.ox, obj.oy, obj.oz, obj.rx, obj.ry, obj.rz,
+    obj.cx, obj.cy, obj.cz, obj.sx, obj.sy, obj.sz, obj.alpha,
+  }
+  obj.copybuffer("tempbuffer", "object")
+  local ok = obj.load("layer", target, use_effect == 1)
+  local bw, bh = obj.w, obj.h
+  obj.ox, obj.oy, obj.oz, obj.rx, obj.ry, obj.rz,
+  obj.cx, obj.cy, obj.cz, obj.sx, obj.sy, obj.sz, obj.alpha = unpack(saved)
+  local usable = ok and bw >= 1 and bh >= 1 and lsx > 0 and lsy > 0
+  if usable then
+    -- 背景の画像の外は透明（clip）。背景が画面より小さいときに端の色を引き伸ばさない
+    bg_pass("object", lbx, lby, bw * lsx, bh * lsy, "clip")
+  end
+  obj.copybuffer("object", "tempbuffer")
+  if not usable then
+    budget.warn_once(TAG, "load:" .. target, "背景のレイヤー（" .. target .. "）を読めないので、効果を掛けません")
+    return false
+  end
+  return true
+end
+
+if not build_bg() then return end
+
+local ok = df.build({ pad = want_pad, reach = ramp_hi + 2, threshold = threshold / 100, steps = jfa_steps })
+if not ok then return end
+if obj.w ~= w2 or obj.h ~= h2 then
+  -- 広げた大きさが見積もりと違う（起きない想定）。明るさのマップと合わないので元の絵に戻して終える
+  obj.copybuffer("object", df.CACHE_SRC)
+  budget.warn_once(TAG, "size:" .. w2 .. "x" .. h2, "領域の大きさが見積もりと違うので、効果を掛けません")
+  return
+end
+
+local r1, g1, b1 = RGB(color_light)
+local r2, g2, b2 = RGB(color_dark)
+obj.pixelshader("ps_ab_stroke", "object", { df.CACHE_SRC, "object", "cache:ab/bg" }, {
+  r1 / 255, g1 / 255, b1 / 255, ramp_lo,
+  r2 / 255, g2 / 255, b2 / 255, ramp_hi,
+  lum_th, lum_w, opacity, stroke_only, threshold / 100, offset_x, offset_y, cell,
+}, "copy", "clamp")
+
+@輪郭ノイズ
+--information:輪郭ノイズ@距離場_H v1.05.0 by HexBrowns
+--label:HexScript
+--filter
+--track@width:幅,0,1000,60,0.1
+--select@width_unit:幅の単位=0,px=0,%=1
+--track@strength:強さ(%),0,100,100,0.1
+--select@falloff:減衰=1,線形=0,なめらか=1,指数=2
+--track@edge_density:縁の密度(%),0,100,100,0.1
+--track@deep_density:奥の密度(%),0,100,1,0.1
+--track@grain:粒の大きさ(px),1,64,1,1
+--track@seed:シード,0,10000,0,1
+--check@per_frame:粒を毎フレーム変える,0
+--track@frame_step:粒を変える間隔(f),1,120,1,1
+--hide@frame_step:per_frame==0
+--color@bg_color:背景色,nil
+-- 背景色の未指定は元の絵の色
+--track@bg_transparency:背景の透明度(%),0,100,100,0.1
+--check@preview_mode:プレビューモード,1
+--group:詳細設定,false
+--value@threshold:しきい値,50
+--value@jfa_steps:段数(0で全段),0
+--group
+--[[pixelshader@ps_cn_reduce0:
+// 基準の縮小の 1 回目。t0 = 元の画像、t1 = 距離場（通常は元の大きさ。プレビューモードは縦横 1/2）。
+// 出力の 1 画素は距離場の 4x4 画素。R = その中の内側の画素の内側距離（元の画像の px）の最大、G = 種が 1 つでもあれば 1。
+// 内側かどうかは元の解像度のアルファで決める（プレビューモードは距離場の 1 画素にあたる 2x2 のどれかがしきい値以上）。
+// 内側距離の換算（この式が正本。ps_cn_apply も同じ式）:
+//   s_f = s * scale + (scale - 1) * 0.5     （種 s を元の画像の画素の座標にする）
+//   p_f = q * scale + (scale - 1) * 0.5     （距離場の画素 q の中心。ps_cn_apply では元の画素 ip）
+//   d   = |s_f - p_f| + 0.5 * scale - CN_HALF_FIX * (scale - 1)   （0 未満は 0。scale = 1 は距離の内側光と同じ式）
+// 1/2 の距離場の種は元の解像度の画素（ps_df_seed_half）なので、CN_HALF_FIX = 0.5 で d = |s_f - p_f| + 0.5（通常と同じ形）になる。
+// 内側距離の偏りは AI/scripts/距離場_H/verify_contour_noise.py で測る。
+// 正本: 写しは同じ検証器の reduce0（直すときは両方）
+static const float CN_HALF_FIX = 0.5;
+Texture2D src : register(t0);
+Texture2D fld : register(t1);
+cbuffer P : register(b0) {
+    float2 img_size;
+    float2 fld_size;
+    float threshold;
+    float field_scale;
+};
+float4 ps_cn_reduce0(float4 pos : SV_Position) : SV_Target {
+    int2 origin = int2(pos.xy) * 4;
+    int2 fsz = int2(fld_size);
+    int2 last = int2(img_size) - int2(1, 1);
+    int sc = int(field_scale);
+    float r = 0.0;
+    float g = 0.0;
+    [loop] for (int j = 0; j < 4; ++j) {
+        [loop] for (int i = 0; i < 4; ++i) {
+            int2 q = origin + int2(i, j);
+            if (q.x < fsz.x && q.y < fsz.y) {
+                float4 e = fld.Load(int3(q, 0));
+                if (e.x >= 0.0) {
+                    g = 1.0;
+                    int2 p0 = min(q * sc, last);
+                    float a = src.Load(int3(p0, 0)).a;
+                    if (sc > 1) {
+                        int2 p1 = min(q * sc + int2(1, 1), last);
+                        a = max(a, src.Load(int3(p1.x, p0.y, 0)).a);
+                        a = max(a, src.Load(int3(p0.x, p1.y, 0)).a);
+                        a = max(a, src.Load(int3(p1, 0)).a);
+                    }
+                    if (a >= threshold) {
+                        float2 s_f = (e.xy * 64.0 + e.zw) * field_scale + (field_scale - 1.0) * 0.5;
+                        float2 p_f = float2(q) * field_scale + (field_scale - 1.0) * 0.5;
+                        float d = length(s_f - p_f) + 0.5 * field_scale - CN_HALF_FIX * (field_scale - 1.0);
+                        r = max(r, d);
+                    }
+                }
+            }
+        }
+    }
+    return float4(r, g, 0.0, 1.0);
+}
+]]
+--[[pixelshader@ps_cn_reduce:
+// 基準の縮小の 2 回目以降。出力の 1 画素は入力の 4x4 画素の R の最大と G の最大。1x1 になるまで繰り返す
+Texture2D tex : register(t0);
+cbuffer P : register(b0) {
+    float2 src_size;
+};
+float4 ps_cn_reduce(float4 pos : SV_Position) : SV_Target {
+    int2 origin = int2(pos.xy) * 4;
+    int2 sz = int2(src_size);
+    float r = 0.0;
+    float g = 0.0;
+    [loop] for (int j = 0; j < 4; ++j) {
+        [loop] for (int i = 0; i < 4; ++i) {
+            int2 q = origin + int2(i, j);
+            if (q.x < sz.x && q.y < sz.y) {
+                float4 v = tex.Load(int3(q, 0));
+                r = max(r, v.r);
+                g = max(g, v.g);
+            }
+        }
+    }
+    return float4(r, g, 0.0, 1.0);
+}
+]]
+--[[pixelshader@ps_cn_apply:
+// t0 = 元の画像（乗算済み）、t1 = 距離場（通常は元の大きさ。プレビューモードは縦横 1/2）、t2 = 基準の 1x1（R = 内側距離の最大、G = 種があるか）。
+// しきい値以上の画素を、内側距離 d で決まる確率 p で残し、残さない画素は背景の式にする。外には何も足さない。
+//   粒の格子 cell = floor((ip - anchor) / grain)（grain は整数。+0.5 は同じ値になり、割り算の誤差で 1 つずれないための足し算）
+//   密度は格子の中心の画素 cp で読む。cp がしきい値未満なら d = 0（縁の密度になる）。
+//   種が届いていない内側の画素と、実効の幅 w <= 0 は t = 1（奥の密度になる）
+//   p = 奥の密度 + (縁の密度 - 奥の密度) * 減衰(1 - saturate(d / w))、強さで 1 との間を混ぜる
+//   h は (cell, シード, frame_key) の整数ハッシュ（pcg4d）の上位 24 bit。h < p の画素は元のまま
+// 内側距離の換算は ps_cn_reduce0 が正本。写しは AI/scripts/距離場_H/verify_contour_noise.py の apply（直すときは両方）
+static const float CN_HALF_FIX = 0.5;
+Texture2D src : register(t0);
+Texture2D fld : register(t1);
+Texture2D ref_t : register(t2);
+cbuffer P : register(b0) {
+    float3 bg_col;      // 0-2
+    float bg_on;        // 3
+    float2 anchor;      // 4-5
+    float width;        // 6
+    float unit_pct;     // 7
+    float deep_p;       // 8   0-1
+    float strength;     // 9   0-1
+    float falloff;      // 10
+    float grain;        // 11
+    float threshold;    // 12  0-1
+    float bg_alpha;     // 13  1 - 背景の透明度/100
+    float seed_v;       // 14
+    float frame_key;    // 15  毎フレーム変えるなら floor(obj.frame / 間隔)、それ以外は 0
+    float field_scale;  // 16  1 = 通常 / 2 = プレビュー
+    float edge_p;       // 17  0-1
+};
+float4 ps_cn_apply(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    float4 base = src.Load(int3(ip, 0));
+    float4 top = ref_t.Load(int3(0, 0, 0));
+    if (top.g < 0.5 || base.a < threshold) return base;
+
+    float w = (unit_pct > 0.5) ? width * 0.01 * top.r : width;
+    float gs = max(grain, 1.0);
+    float2 cell = floor((float2(ip) - anchor + float2(0.5, 0.5)) / gs);
+
+    float t = 1.0;
+    if (w > 0.0) {
+        uint sw = 0;
+        uint sh = 0;
+        src.GetDimensions(sw, sh);
+        int2 last = int2(int(sw), int(sh)) - int2(1, 1);
+        int2 cp = clamp(int2(floor(anchor + (cell + float2(0.5, 0.5)) * gs)), int2(0, 0), last);
+        float d = 0.0;
+        bool reached = true;
+        if (src.Load(int3(cp, 0)).a >= threshold) {
+            float4 e = fld.Load(int3(int2(floor(float2(cp) / field_scale)), 0));
+            if (e.x >= 0.0) {
+                float2 s_f = (e.xy * 64.0 + e.zw) * field_scale + (field_scale - 1.0) * 0.5;
+                d = length(s_f - float2(cp)) + 0.5 * field_scale - CN_HALF_FIX * (field_scale - 1.0);
+                d = max(d, 0.0);
+            } else {
+                reached = false;
+            }
+        }
+        if (reached) t = saturate(d / w);
+    }
+    float q = 1.0 - t;
+    float fq = q;
+    if (falloff > 1.5) {
+        fq = (exp(-4.0 * (1.0 - q)) - exp(-4.0)) / (1.0 - exp(-4.0));
+    } else if (falloff > 0.5) {
+        fq = q * q * (3.0 - 2.0 * q);
+    }
+    float p = deep_p + (edge_p - deep_p) * fq;
+    p = lerp(1.0, p, strength);
+
+    uint4 v = uint4(asuint(int(cell.x)), asuint(int(cell.y)), uint(seed_v), uint(frame_key));
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.w;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v.w += v.y * v.z;
+    v ^= v >> 16u;
+    v.x += v.y * v.w;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v.w += v.y * v.z;
+    float h = float(v.x >> 8u) * (1.0 / 16777216.0);
+    if (h < p) return base;
+
+    float3 c = (bg_on > 0.5) ? bg_col : base.rgb / max(base.a, 1.0e-6);
+    float k = base.a * bg_alpha;
+    return float4(c * k, k);
+}
+]]
+
+local df = require("EffectUtils_DistanceField")
+local budget = require("EffectUtils_Budget")
+local TAG = "輪郭ノイズ"
+threshold = math.min(math.max(tonumber(threshold) or 50, 1), 100)
+jfa_steps = math.floor(math.min(math.max(tonumber(jfa_steps) or 0, 0), 16) + 0.5)
+-- シードと粒を変える間隔は小数を切り捨てる。粒の大きさは整数の px にする（中間点の移動で小数になるため）
+seed = math.floor(math.max(tonumber(seed) or 0, 0))
+frame_step = math.max(math.floor(tonumber(frame_step) or 1), 1)
+grain = math.floor(math.max(tonumber(grain) or 1, 1) + 0.5)
+
+-- 輪郭ノイズ: アルファの境界の内側を粒にする。元の画素を残す確率は、輪郭で「縁の密度」、幅より奥で「奥の密度」で、
+-- 間は内側距離 d と「減衰」でつなぐ。残さない画素は「背景色」（指定なしは元の色）を「背景の透明度」で置く。
+-- 形の外と、しきい値未満の画素は元のまま（外へ広げない）。
+-- 幅の単位 % は、画像の中で境界から最も遠い点までの内側距離を 100% とする（円なら半径）。その長さは 4x4 の最大を
+-- 1x1 まで繰り返す縮小で GPU の中だけで求める（Lua へは読み戻さない）。px のときも縮小は行う（輪郭が 1 つも無いかを見る）。
+-- バッファ: cache:distfield/src（元の画像）、cache:cn/red_a と red_b（縮小）。プレビューモードは cache:distfield/half（距離場）
+if strength <= 0 or (edge_density >= 100 and deep_density >= 100) then return end
+
+local w, h = obj.w, obj.h
+if w < 1 or h < 1 then return end
+local pct = width_unit == 1
+-- プレビューモード（編集画面のプレビューだけ。出力中は gui が false）: 距離場だけを縦横 1/2 で作る。粒の判定は元の解像度
+local is_preview = (preview_mode == 1 or preview_mode == true) and obj.getoption("gui") and true or false
+local scale = is_preview and 2 or 1
+local fw, fh = math.ceil(w / scale), math.ceil(h / scale)
+
+-- バッファの見積もり: 距離場の側の cache 1 枚（通常は元の画像、プレビューは 1/2 の距離場）と、縮小の 1・2 回目
+local rw, rh = math.ceil(fw / 4), math.ceil(fh / 4)
+if not budget.check(TAG, w, h, fw * fh + rw * rh + math.ceil(rw / 4) * math.ceil(rh / 4)) then return end
+
+-- 幅が px なら、幅に届く分の段だけ回す。% は基準の長さが要るので画像いっぱいまで
+local reach = nil
+if not pct then reach = width + 2 end
+local ok, src, field
+if is_preview then
+  ok = df.build_half({ threshold = threshold / 100, steps = jfa_steps, reach = reach })
+  src, field = "object", df.CACHE_HALF
+else
+  ok = df.build({ pad = 0, reach = reach, threshold = threshold / 100, steps = jfa_steps })
+  src, field = df.CACHE_SRC, "object"
+end
+if not ok then return end
+
+-- 基準の縮小（1x1 まで）。target と resource が同じにならないように 2 枚を交互に使う
+local red = { "cache:cn/red_a", "cache:cn/red_b" }
+local cur = 1
+obj.clearbuffer(red[cur], rw, rh)
+obj.pixelshader("ps_cn_reduce0", red[cur], { src, field }, { w, h, fw, fh, threshold / 100, scale })
+while rw > 1 or rh > 1 do
+  local nw, nh = math.ceil(rw / 4), math.ceil(rh / 4)
+  local nxt = 3 - cur
+  obj.clearbuffer(red[nxt], nw, nh)
+  obj.pixelshader("ps_cn_reduce", red[nxt], red[cur], { rw, rh })
+  rw, rh, cur = nw, nh, nxt
+end
+
+local bg_on, br, bgg, bb = 0, 0, 0, 0
+if bg_color ~= nil then
+  br, bgg, bb = RGB(bg_color)
+  bg_on = 1
+end
+-- 粒を毎フレーム変える: 「粒を変える間隔(f)」のフレーム数ごとに番号を 1 つ進める
+local frame_key = 0
+if per_frame == 1 or per_frame == true then frame_key = math.floor(obj.frame / frame_step) end
+obj.pixelshader("ps_cn_apply", "object", { src, field, red[cur] }, {
+  br / 255, bgg / 255, bb / 255, bg_on,
+  math.floor(w / 2), math.floor(h / 2), width, pct and 1 or 0,
+  deep_density / 100, strength / 100, falloff, grain,
+  threshold / 100, 1 - bg_transparency / 100, seed, frame_key, scale, edge_density / 100,
+})

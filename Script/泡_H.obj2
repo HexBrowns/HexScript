@@ -1,4 +1,4 @@
---information:泡_H v1.00 by HexBrowns
+--information:泡_H v1.00.1 by HexBrowns
 --label:HexScript
 
 --group:配置
@@ -13,7 +13,7 @@
 --group
 
 --group:泡
---color@col:色,0xe6f6ff
+--color@col:色,0xffffff
 --track@radius:半径,1,200,18,0.1
 --track@radius_var:半径のばらつき,0,100,50,0.1
 --track@line_w:ライン幅,0.5,50,2,0.1

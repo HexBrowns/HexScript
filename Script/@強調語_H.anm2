@@ -1,0 +1,116 @@
+--[[
+HexBrowns Non-Commercial License 1.0
+
+Copyright (c) 2026 HexBrowns
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this
+software and associated documentation files (the "Software"), to use, copy, modify,
+merge, publish and distribute the Software, as long as the Software and modified
+versions of it are not commercialized.
+
+Commercializing means selling the Software or a modified version of it, or bundling
+it with a paid product or service.
+
+Using the Software to produce videos, images and other works is permitted, including
+works for which the user receives payment or revenue.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+強調語_H v0.1.0 by HexBrowns
+
+  ポップ  : 1 語（連続した文字）だけを、跳ねるように大きくして定着させる
+  色替え  : 1 語だけを、指定の色へ切り替える
+
+テキストオブジェクトに掛ける。文章の中の 1 語を強調するときは、テキストの
+「文字毎に個別オブジェクト」を入れ、強調したい語の開始文字と文字数を指定する。
+語だけを別のテキストオブジェクトにするなら、個別オブジェクトは要らない
+（個別でないときは全体を強調する）。
+
+文字の番号は 1 始まり。空白や改行も 1 文字に数える。
+※このファイルは名前が「@」で始まるので、コメントの中でも行頭に「@」を置かないこと
+  （セクションの区切りとして読まれる）。
+]]
+
+@ポップ
+--information:ポップ@強調語_H v0.1.0 by HexBrowns
+--label:HexScript
+
+--group:強調する語
+--track@first:開始文字(1始まり),1,500,1,1
+--track@count:文字数,1,500,1,1
+--group:動き
+--track@t0:開始(秒),0,600,0,0.01
+--track@dur:かかる時間(秒),0.05,5,0.4,0.01
+--track@peak:最大拡大率(%),100,500,160,1
+--track@hold:定着拡大率(%),100,500,120,1
+--group
+
+-- 個別オブジェクトでなければ全体を強調する
+local idx = obj.index or 0
+local num = obj.num or 1
+local hit = true
+if num > 1 then
+  local pos = idx + 1
+  hit = (pos >= first and pos < first + count)
+end
+if not hit then return end
+
+local t = obj.time - t0
+local u = t / dur
+local p, h = peak / 100, hold / 100
+local s
+if u <= 0 then
+  s = 1
+elseif u < 0.5 then
+  local v = 1 - (1 - 2 * u) ^ 2           -- 前半: 最大へ急に上がり、手前で緩む
+  s = 1 + (p - 1) * v
+elseif u < 1 then
+  local v = (u - 0.5) * 2                 -- 後半: 最大から定着へ滑らかに戻る
+  v = v * v * (3 - 2 * v)
+  s = p + (h - p) * v
+else
+  s = h
+end
+-- obj.zoom / obj.sx / obj.sy は標準描画の設定値とは別で、個別オブジェクトの描画に効かなかった
+-- （実機、検証 EMP の 1・2 周目）。効果「拡大率」も効かなかった（3 周目）。画像を作り直す「リサイズ」で掛ける
+if s ~= 1 then
+  obj.effect("リサイズ", "拡大率", s * 100)
+end
+
+@色替え
+--information:色替え@強調語_H v0.1.1 by HexBrowns
+--label:HexScript
+
+--group:強調する語
+--track@first:開始文字(1始まり),1,500,1,1
+--track@count:文字数,1,500,1,1
+--group:色
+--color@col:色,nil
+-- 色の未指定は黄（0xffd200）
+--track@t0:開始(秒),0,600,0,0.01
+--track@fade:切り替えにかかる時間(秒),0,5,0.2,0.01
+--track@power:強さ(%),0,100,100,1
+--group
+
+local idx = obj.index or 0
+local num = obj.num or 1
+local hit = true
+if num > 1 then
+  local pos = idx + 1
+  hit = (pos >= first and pos < first + count)
+end
+if not hit then return end
+
+local k = 1
+if fade > 0 then
+  k = (obj.time - t0) / fade
+end
+if k < 0 then k = 0 elseif k > 1 then k = 1 end
+local strength = power * k
+if strength <= 0 then return end
+obj.effect("単色化", "強さ", strength, "色", string.format("%06x", col or 0xffd200), "輝度を保持する", 0)

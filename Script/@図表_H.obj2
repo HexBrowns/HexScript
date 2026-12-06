@@ -13,7 +13,7 @@
 ]]
 
 @表
---information:表@図表_H v1.00 by HexBrowns
+--information:表@図表_H v1.00.1 by HexBrowns
 --label:HexScript
 --object
 
@@ -42,17 +42,21 @@
 --track@rule_w:罫線の太さ,0,50,2,0.1
 --hide@rule_w:rule==2
 --hide@rule_w:rule==3
---color@rule_col:罫線の色,0x808080
+--color@rule_col:罫線の色,nil
+-- 罫線の色の未指定は灰色（0x808080）
 --hide@rule_col:rule==2
 --hide@rule_col:rule==3
 --track@outer_w:外枠の太さ,0,50,2,0.1
---color@outer_col:外枠の色,0x808080
+--color@outer_col:外枠の色,nil
+-- 外枠の色の未指定は灰色（0x808080）
 --group:背景
 --check@bg_on:背景を塗る,1
---color@bg:背景色,0x202020
+--color@bg:背景色,nil
+-- 背景色の未指定は暗い灰色（0x202020）
 --hide@bg:bg_on==0
 --check@head_bg_on:見出しの背景を塗る,1
---color@head_bg:見出しの背景色,0x3a3a3a
+--color@head_bg:見出しの背景色,nil
+-- 見出しの背景色の未指定は灰色（0x3a3a3a）
 --hide@head_bg:head_bg_on==0
 --color@stripe:縞の色,nil
 --group:アニメーション
@@ -295,7 +299,7 @@ end
 obj.load("figure", "四角形", 0xffffff, 4)
 obj.setoption("drawtarget", "tempbuffer", W, H)
 
-if is_on(bg_on) then rect(0, 0, W, H, bg, 1) end
+if is_on(bg_on) then rect(0, 0, W, H, bg or 0x202020, 1) end
 local body = 0
 for i = 1, nrow do
   local striped = false
@@ -306,7 +310,7 @@ for i = 1, nrow do
   for j = 1, ncol do
     local a = unit_alpha(i, j)
     if is_head(i, j) then
-      if is_on(head_bg_on) then rect(bx[j - 1], by[i - 1], bx[j], by[i], head_bg, a) end
+      if is_on(head_bg_on) then rect(bx[j - 1], by[i - 1], bx[j], by[i], head_bg or 0x3a3a3a, a) end
     elseif striped then
       rect(bx[j - 1], by[i - 1], bx[j], by[i], stripe, a)
     end
@@ -344,18 +348,18 @@ if rw > 0 and rmode <= 1 then
   for i = 1, nrow do
     for j = 1, ncol do
       local a = unit_alpha(i, j)
-      if i > 1 then rect(bx[j - 1], by[i - 1] - half, bx[j], by[i - 1] - half + rw, rule_col, a) end
-      if j > 1 and rmode == 0 then rect(bx[j - 1] - half, by[i - 1], bx[j - 1] - half + rw, by[i], rule_col, a) end
+      if i > 1 then rect(bx[j - 1], by[i - 1] - half, bx[j], by[i - 1] - half + rw, rule_col or 0x808080, a) end
+      if j > 1 and rmode == 0 then rect(bx[j - 1] - half, by[i - 1], bx[j - 1] - half + rw, by[i], rule_col or 0x808080, a) end
     end
   end
 end
 -- 外枠はキャンバスの内側に引く（出現は掛けない）
 local ow = (outer_w > 0) and max(1, floor(outer_w + 0.5)) or 0
 if ow > 0 and rmode ~= 3 then
-  rect(0, 0, W, ow, outer_col, 1)
-  rect(0, H - ow, W, H, outer_col, 1)
-  rect(0, ow, ow, H - ow, outer_col, 1)
-  rect(W - ow, ow, W, H - ow, outer_col, 1)
+  rect(0, 0, W, ow, outer_col or 0x808080, 1)
+  rect(0, H - ow, W, H, outer_col or 0x808080, 1)
+  rect(0, ow, ow, H - ow, outer_col or 0x808080, 1)
+  rect(W - ow, ow, W, H - ow, outer_col or 0x808080, 1)
 end
 flush()
 
@@ -364,15 +368,18 @@ obj.setoption("draw_state", false)
 obj.copybuffer("object", "tempbuffer")
 
 @関数グラフ
---information:関数グラフ@図表_H v1.00 by HexBrowns
+--information:関数グラフ@図表_H v1.00.1 by HexBrowns
 --label:HexScript
 --object
 
 --group:関数
 --text@expr:式,sin(a*x + t)
---color@col1:線の色1,0x4fc3f7
---color@col2:線の色2,0xffb74d
---color@col3:線の色3,0x81c784
+--color@col1:線の色1,nil
+-- 線の色1の未指定は水色（0x4fc3f7）
+--color@col2:線の色2,nil
+-- 線の色2の未指定は橙（0xffb74d）
+--color@col3:線の色3,nil
+-- 線の色3の未指定は緑（0x81c784）
 --group:変数
 --track@a:変数a,-1000,1000,1,0.01
 --track@b:変数b,-1000,1000,0,0.01
@@ -397,14 +404,16 @@ obj.copybuffer("object", "tempbuffer")
 --check@grid:目盛り線,1
 --track@tick_x:目盛りの間隔X,0,100000,0,0.01,自動
 --track@tick_y:目盛りの間隔Y,0,100000,0,0.01,自動
---color@grid_col:目盛り線の色,0x505050
+--color@grid_col:目盛り線の色,nil
+-- 目盛り線の色の未指定は暗い灰色（0x505050）
 --hide@grid_col:grid==0
 --check@labels:目盛りの数字,1
 --font@font:フォント,Yu Gothic UI
 --hide@font:labels==0
 --track@label_size:数字のサイズ,4,200,24,1
 --hide@label_size:labels==0
---color@label_col:数字の色,0xcccccc
+--color@label_col:数字の色,nil
+-- 数字の色の未指定は薄い灰色（0xcccccc）
 --hide@label_col:labels==0
 --color@bg:背景色,nil
 --group:アニメーション
@@ -781,12 +790,12 @@ else
   for _ = 1, 4 do consts[#consts + 1] = 0 end
 end
 do
-  local r, g, bb = rgb01(grid_col)
+  local r, g, bb = rgb01(grid_col or 0x505050)
   for _, v in ipairs({ r, g, bb, 0 }) do consts[#consts + 1] = v end
   r, g, bb = rgb01(axis_col)
   for _, v in ipairs({ r, g, bb, 0 }) do consts[#consts + 1] = v end
 end
-local lcols = { col1, col2, col3 }
+local lcols = { col1 or 0x4fc3f7, col2 or 0xffb74d, col3 or 0x81c784 }
 for e = 1, 3 do
   local r, g, bb = rgb01(lcols[e])
   local kind = exprs[e] and exprs[e].kind or 0
@@ -832,7 +841,7 @@ if is_on(labels) then
   end
   obj.copybuffer("tempbuffer", "object")
   for _, it in ipairs(items) do
-    obj.setfont(font or "", lsize, 0, label_col, 0x000000)
+    obj.setfont(font or "", lsize, 0, label_col or 0xcccccc, 0x000000)
     if obj.load("text", it[1], 0, 0, 4) then
       local tw, th = obj.w, obj.h
       obj.cx, obj.cy = 0, 0
@@ -856,7 +865,7 @@ if is_on(labels) then
 end
 
 @ツリー図
---information:ツリー図@図表_H v1.00 by HexBrowns
+--information:ツリー図@図表_H v1.00.1 by HexBrowns
 --label:HexScript
 --object
 
@@ -877,9 +886,11 @@ end
 --hide@box_h:box==3
 --track@pad:余白,0,200,14,1
 --hide@pad:box==3
---color@box_col:箱の色,0x2d5f8a
+--color@box_col:箱の色,nil
+-- 箱の色の未指定は青（0x2d5f8a）
 --hide@box_col:box==3
---color@root_col:根の箱の色,0x8a2d4f
+--color@root_col:根の箱の色,nil
+-- 根の箱の色の未指定は箱の色と同じ。箱の色も未指定なら赤紫（0x8a2d4f）
 --hide@root_col:box==3
 --track@frame_w:枠の太さ,0,50,2,0.1
 --hide@frame_w:box==3
@@ -889,7 +900,8 @@ end
 --select@line:線=0,カギ線=0,直線=1,曲線=2,なし=3
 --track@line_w:線の太さ,0.5,50,3,0.1
 --hide@line_w:line==3
---color@line_col:線の色,0xc0c0c0
+--color@line_col:線の色,nil
+-- 線の色の未指定は薄い灰色（0xc0c0c0）
 --hide@line_col:line==3
 --check@arrow:矢印,0
 --hide@arrow:line==3
@@ -1238,7 +1250,7 @@ for _, pl in ipairs(polylines) do
         local t = (stop - walked) / l
         q = { p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t }
       end
-      segment(p, q, lw, line_col, 1)
+      segment(p, q, lw, line_col or 0xc0c0c0, 1)
       walked = walked + l
     end
     if arrow_on then
@@ -1250,7 +1262,7 @@ for _, pl in ipairs(polylines) do
         dx, dy = dx / len, dy / len
         local bxp, byp = tip[1] - dx * asz, tip[2] - dy * asz
         local hx, hy = -dy * asz * 0.5, dx * asz * 0.5
-        poly(tris, { { tip[1], tip[2] }, { bxp + hx, byp + hy }, { bxp - hx, byp - hy } }, line_col, 1)
+        poly(tris, { { tip[1], tip[2] }, { bxp + hx, byp + hy }, { bxp - hx, byp - hy } }, line_col or 0xc0c0c0, 1)
       end
     end
   end
@@ -1258,12 +1270,15 @@ end
 flush()
 
 -- 箱と枠
+-- 根の箱は、指定が無ければ箱の色。両方が未指定なら根だけ赤紫
+local box_c = box_col or 0x2d5f8a
+local root_c = root_col or box_col or 0x8a2d4f
 local fw = (frame_w > 0) and max(1, floor(frame_w + 0.5)) or 0
 for _, n in ipairs(nodes) do
   local a = unit_alpha(n)
   if has_box(n) and a > 0 then
     local x0, y0, x1, y1 = n.x - n.w / 2, n.y - n.h / 2, n.x + n.w / 2, n.y + n.h / 2
-    local col = (n.depth == 0 and root_col ~= nil) and root_col or box_col
+    local col = (n.depth == 0) and root_c or box_c
     rect(x0, y0, x1, y1, col, a)
     if fw > 0 then
       rect(x0, y0, x1, y0 + fw, frame_col, a)

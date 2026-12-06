@@ -1,0 +1,579 @@
+-- HexBrowns Non-Commercial License 1.0
+--
+-- Copyright (c) 2026 HexBrowns
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy of this
+-- software and associated documentation files (the "Software"), to use, copy, modify,
+-- merge, publish and distribute the Software, as long as the Software and modified
+-- versions of it are not commercialized.
+--
+-- Commercializing means selling the Software or a modified version of it, or bundling
+-- it with a paid product or service.
+--
+-- Using the Software to produce videos, images and other works is permitted, including
+-- works for which the user receives payment or revenue.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+-- INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+-- PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+-- HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-- OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+-- SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+@線描き出し
+--label:HexScript
+--information:線描き出し@図形モーション_H v1.00 by HexBrowns
+--filter
+
+--track0:カーブ,0,1,0,0.001
+--track@progress:進行度,-1.00,100.00,-1.00,0.01
+
+--group:描き出し
+--select@dir:方向=0,左→右=0,右→左=1,上→下=2,下→上=3,放射=4
+--track@in_sec:IN(秒),0.01,10.00,0.50,0.01
+--track@feather:エッジぼかし,0.00,100.00,8.00,0.1
+--check@invert:反転（消去）,0
+--group
+
+--group:追加
+--select@feather_unit:ぼかしの単位=0,割合(%)=0,ピクセル=1
+--select@rad_shape:放射の形=0,楕円=0,円=1
+--track@rad_angle:放射の角度,-360.00,360.00,0.00,0.1
+--group
+
+--hide@rad_shape:dir<4
+--hide@rad_angle:dir<4
+--hide@rad_angle:rad_shape==1
+
+--[[pixelshader@ps_smh_reveal:
+cbuffer Params : register(b0) {
+    float progress;
+    float feather;
+    float dir;
+    float invert;
+    float fscale;
+    float rmode;
+    float rad_cos;
+    float rad_sin;
+    float rad_norm;
+    float2 img_size;
+};
+
+Texture2D tex : register(t0);
+SamplerState smp : register(s0);
+
+float4 ps_smh_reveal(float4 sv_pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    float4 c = tex.Sample(smp, uv);
+    float axis = 0.0;
+    if (dir < 0.5) {
+        axis = uv.x;
+    } else if (dir < 1.5) {
+        axis = 1.0 - uv.x;
+    } else if (dir < 2.5) {
+        axis = uv.y;
+    } else if (dir < 3.5) {
+        axis = 1.0 - uv.y;
+    } else {
+        float2 d = uv - 0.5;
+        if (rmode < 0.5) {
+            // 従来: 画像に内接する楕円（角が 1）
+            axis = length(d) / 0.70710678;
+        } else {
+            // 画素の座標で組む。rmode=1: 角度つきの楕円 / rmode=2: 円
+            float2 dp = d * img_size;
+            if (rmode < 1.5) {
+                float2 q = float2(rad_cos * dp.x + rad_sin * dp.y, -rad_sin * dp.x + rad_cos * dp.y);
+                axis = length(q / img_size) / rad_norm;
+            } else {
+                axis = length(dp) / rad_norm;
+            }
+        }
+    }
+
+    // Feather half-width extends past 0/1; map progress so p=0 is fully hidden
+    // and p=1 is fully revealed (otherwise invert leaves a fringe at the far edge).
+    float f = max(feather * fscale, 1e-4);
+    float p01 = saturate(progress);
+    float edge = lerp(-0.5 * f, 1.0 + 0.5 * f, p01);
+    float m = saturate((edge - axis) / f + 0.5);
+    if (invert > 0.5) {
+        m = 1.0 - m;
+    }
+    // Snap fully on/off at endpoints to kill float fringe after invert
+    if (p01 <= 1e-5) {
+        m = (invert > 0.5) ? 1.0 : 0.0;
+    } else if (p01 >= 1.0 - 1e-5) {
+        m = (invert > 0.5) ? 0.0 : 1.0;
+    }
+    c *= m;
+    if (c.a <= 1e-6) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    return c;
+}
+]]
+
+local function clamp01(t)
+  if t < 0 then return 0 end
+  if t > 1 then return 1 end
+  return t
+end
+
+-- 端点の読みを減らす（検証: AI/scripts/図形モーション_H/verify_shape_motion.py）。
+-- u が 0 のときの値は、読み方によらず (v(0) - st) / range = 0 か u = 0 で、どちらも 0。
+-- 読み 3 回（始点・終点・u の位置）を 0 回にする。
+local function sample_curve(u)
+  u = clamp01(u)
+  if u <= 0 then
+    return 0
+  end
+  local total = obj.totaltime or 0
+  if total < 1e-9 then
+    return u
+  end
+  local st = obj.getvalue(0, 0.0)
+  local ed = obj.getvalue(0, 0.0, -1)
+  local range = ed - st
+  if math.abs(range) < 1e-9 then
+    return u
+  end
+  return (obj.getvalue(0, total * u) - st) / range
+end
+
+local function resolve_progress(u_auto)
+  local pr = tonumber(progress)
+  if pr == nil or pr < 0 then
+    return sample_curve(u_auto)
+  end
+  return sample_curve(clamp01(pr / 100))
+end
+
+local tin = math.max(0.01, tonumber(in_sec) or 0.5)
+local t = obj.time or 0
+local p = resolve_progress(clamp01(t / tin))
+local is_inv = (invert == 1 or invert == true)
+
+local w = obj.w
+local h = obj.h
+local d_mode = tonumber(dir) or 0
+local shape = tonumber(rad_shape) or 0
+local ang = tonumber(rad_angle) or 0
+local to_px = (tonumber(feather_unit) or 0) >= 0.5
+
+-- 放射の形。rmode 0=従来の楕円（角度 0） / 1=角度つきの楕円 / 2=円
+-- rnorm は、角（領域の最も遠い点）で軸の値が 1 になるように割る長さ
+local rmode = 0
+local rc, rs = 1, 0
+local rnorm = 0.70710678
+if d_mode >= 3.5 then
+  if shape >= 0.5 then
+    rmode = 2
+    rnorm = 0.5 * math.sqrt(w * w + h * h)
+  elseif math.fmod(ang, 360) ~= 0 then
+    rmode = 1
+    local th = ang * math.pi / 180
+    rc, rs = math.cos(th), math.sin(th)
+    rnorm = 0
+    for _, sx in ipairs({-0.5, 0.5}) do
+      for _, sy in ipairs({-0.5, 0.5}) do
+        local dx, dy = sx * w, sy * h
+        local qx = (rc * dx + rs * dy) / w
+        local qy = (-rs * dx + rc * dy) / h
+        local len = math.sqrt(qx * qx + qy * qy)
+        if len > rnorm then rnorm = len end
+      end
+    end
+  end
+end
+
+-- エッジぼかしの単位。割合(%)は軸の長さの 1% を 1 とし、ピクセルは軸の長さ（ピクセル）で割る
+local fscale = 0.01
+if to_px then
+  local ref
+  if d_mode < 1.5 then
+    ref = w
+  elseif d_mode < 3.5 then
+    ref = h
+  elseif rmode == 2 then
+    ref = rnorm
+  else
+    ref = rnorm * math.sqrt(w * h)
+  end
+  fscale = 1 / math.max(ref, 1)
+end
+
+obj.pixelshader("ps_smh_reveal", "object", {"object"}, {
+  p,
+  tonumber(feather) or 8,
+  d_mode,
+  is_inv and 1 or 0,
+  fscale,
+  rmode,
+  rc,
+  rs,
+  rnorm,
+  w, h
+})
+
+@図形入退場
+--label:HexScript
+--information:図形入退場@図形モーション_H v1.01.0 by HexBrowns
+--filter
+
+--track0:カーブ,0,1,0,0.001
+--track@progress:進行度,-1.00,100.00,-1.00,0.01
+
+--group:モード設定
+--select@mode:モード=1,slide=0,scale=1,fade=2,bounce=3,blur=4,組み合わせ=5
+--check@c_slide:スライド,0
+--check@c_scale:拡大,0
+--check@c_fade:フェード,0
+--check@c_bounce:バウンス,0
+--check@c_blur:ぼかし,0
+--group
+
+--group:タイミング
+--track@in_sec:IN(秒),0.01,10.00,0.45,0.01
+--track@out_sec:OUT(秒),0.00,10.00,0.35,0.01
+--track@hold_sec:Hold(秒),0.00,30.00,0.00,0.01
+--group
+
+--group:パラメータ
+--track@slide_x:スライドX,-2000.00,2000.00,0.00,0.1
+--track@slide_y:スライドY,-2000.00,2000.00,0.00,0.1
+--track@scale_from:開始拡大%,0.00,200.00,0.00,0.1
+--track@bounce_amp:バウンス振幅,0.00,1.00,0.18,0.01
+--track@blur_range:ぼかし範囲,0.00,1000.00,36.00,0.1
+--select@out_curve:OUTのカーブ=0,反転=0,逆再生=1
+--group
+
+--hide@c_slide:mode~=5
+--hide@c_scale:mode~=5
+--hide@c_fade:mode~=5
+--hide@c_bounce:mode~=5
+--hide@c_blur:mode~=5
+--hide@slide_x:mode==1
+--hide@slide_x:mode==2
+--hide@slide_x:mode==3
+--hide@slide_x:mode==4
+--hide@slide_y:mode==1
+--hide@slide_y:mode==2
+--hide@slide_y:mode==4
+--hide@scale_from:mode==0
+--hide@scale_from:mode==2
+--hide@scale_from:mode==4
+--hide@bounce_amp:mode<3
+--hide@bounce_amp:mode==4
+--hide@blur_range:mode<4
+
+--[[pixelshader@ps_smh_convol_gauss:
+Texture2D src : register(t0);
+SamplerState smp : register(s0);
+
+cbuffer Params : register(b0) {
+    float2 dst_size_f;
+    float span_i_f;
+    float axis;
+    float4 rates;
+};
+
+float4 sample_clamp(float2 pos)
+{
+    float2 uv = (pos + 0.5) / dst_size_f;
+    uv = saturate(uv);
+    return src.SampleLevel(smp, uv, 0);
+}
+
+float4 ps_smh_convol_gauss(float4 sv_pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    const float2 pos0 = sv_pos.xy;
+    const uint span_i = uint(max(span_i_f, 0.0));
+    float4 sum = sample_clamp(pos0);
+    float sum_wt = 1.0;
+    float dwt0 = 1.0;
+    float wt0 = rates[0];
+    float dwt01 = rates[1];
+    float2 dir = (axis < 0.5) ? float2(1.0, 0.0) : float2(0.0, 1.0);
+
+    for (uint x = 1; x <= span_i; x += 2) {
+        const float wt1 = wt0 * dwt01;
+        const float med = saturate(1.0 - rcp(1.0 + dwt01));
+        const float x_med = float(x) + med;
+        const float wpair = wt0 + wt1;
+        sum += wpair * (sample_clamp(pos0 - dir * x_med) + sample_clamp(pos0 + dir * x_med));
+        sum_wt += wpair * 2.0;
+        dwt0 *= rates[3];
+        wt0 *= dwt0;
+        dwt01 *= rates[2];
+    }
+
+    float4 out_c = sum / max(sum_wt, 1e-6);
+    if (out_c.a <= 1e-6) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    return out_c;
+}
+]]
+
+local function clamp01(t)
+  if t < 0 then return 0 end
+  if t > 1 then return 1 end
+  return t
+end
+
+-- 端点の読みを減らす（検証: AI/scripts/図形モーション_H/verify_shape_motion.py）。
+-- u が 0 のときの値は 0 なので、読み 3 回を 0 回にする。
+local function sample_curve(u)
+  u = clamp01(u)
+  if u <= 0 then
+    return 0
+  end
+  local total = obj.totaltime or 0
+  if total < 1e-9 then
+    return u
+  end
+  local st = obj.getvalue(0, 0.0)
+  local ed = obj.getvalue(0, 0.0, -1)
+  local range = ed - st
+  if math.abs(range) < 1e-9 then
+    return u
+  end
+  return (obj.getvalue(0, total * u) - st) / range
+end
+
+local function resolve_progress(u_auto)
+  local pr = tonumber(progress)
+  if pr == nil or pr < 0 then
+    return sample_curve(u_auto)
+  end
+  return sample_curve(clamp01(pr / 100))
+end
+
+-- OUT 側のカーブ: 0=反転（従来: 1 - カーブ(u)） / 1=逆再生（カーブ(1 - u)）
+local function phase_weight(t, total, tin, tout, hold, out_rev)
+  tin = math.max(0.01, tin)
+  tout = math.max(0, tout)
+  hold = math.max(0, hold)
+  if hold <= 0 then
+    local rest = total - tin - tout
+    if rest < 0 then rest = 0 end
+    hold = rest
+  end
+  local t_hold_end = tin + hold
+  local pr = tonumber(progress)
+  if pr ~= nil and pr >= 0 then
+    local p = sample_curve(clamp01(pr / 100))
+    if p < 1 then
+      return p, "in"
+    end
+    return p, "hold"
+  end
+  if t < tin then
+    return resolve_progress(clamp01(t / tin)), "in"
+  elseif t < t_hold_end then
+    return 1, "hold"
+  elseif tout > 0 then
+    local uo = clamp01((t - t_hold_end) / tout)
+    if out_rev then
+      return resolve_progress(1 - uo), "out"
+    end
+    return 1 - resolve_progress(uo), "out"
+  end
+  return 1, "hold"
+end
+
+-- ガウスぼかし。入力の "object" は 1 つ目のパスだけが読み、2 つ目のパスが上書きする。
+-- 退避用の cache の複製（copybuffer）と、そのバッファを使わない。
+local function apply_sm_gauss(span)
+  if span == nil or span < 0.5 then
+    return
+  end
+  local s = span + 1
+  local span_i = math.ceil(s) - 1
+  if span_i < 1 then
+    return
+  end
+  local inv_vari = 6 / ((s - 0.5) * (s - 0.5))
+  local r0 = math.exp(-0.5 * inv_vari)
+  local r1 = math.exp(-1.5 * inv_vari)
+  local r2 = math.exp(-2.0 * inv_vari)
+  local r3 = math.exp(-4.0 * inv_vari)
+  local w = obj.w
+  local h = obj.h
+  obj.pixelshader("ps_smh_convol_gauss", "cache:smh/gauss_tmp", {"object"}, {
+    w, h, span_i, 0, r0, r1, r2, r3
+  })
+  obj.pixelshader("ps_smh_convol_gauss", "object", {"cache:smh/gauss_tmp"}, {
+    w, h, span_i, 1, r0, r1, r2, r3
+  })
+end
+
+local tin = tonumber(in_sec) or 0.45
+local tout = tonumber(out_sec) or 0.35
+local hold = tonumber(hold_sec) or 0
+local t = obj.time or 0
+local total = obj.totaltime or (tin + tout + 1)
+local out_rev = (tonumber(out_curve) or 0) >= 0.5
+local p, phase = phase_weight(t, total, tin, tout, hold, out_rev)
+local fade = 1 - p
+local m = tonumber(mode) or 1
+
+if m == 0 then
+  obj.ox = obj.ox + (tonumber(slide_x) or 0) * fade
+  obj.oy = obj.oy + (tonumber(slide_y) or 0) * fade
+  obj.alpha = obj.alpha * p
+elseif m == 1 then
+  local sf = (tonumber(scale_from) or 0) / 100
+  obj.zoom = obj.zoom * (sf + (1 - sf) * p)
+  obj.alpha = obj.alpha * clamp01(p * 1.2)
+elseif m == 2 then
+  obj.alpha = obj.alpha * p
+  local sf = 0.92
+  obj.zoom = obj.zoom * (sf + (1 - sf) * p)
+elseif m == 3 then
+  local amp = tonumber(bounce_amp) or 0.18
+  local bounce = 0
+  if phase == "in" then
+    local u = clamp01(t / math.max(0.01, tin))
+    bounce = amp * math.sin(u * math.pi * 3) * math.exp(-4 * u)
+  end
+  local sf = (tonumber(scale_from) or 0) / 100
+  local s = sf + (1 - sf) * p + bounce * (1 - fade)
+  if s < 0 then s = 0 end
+  obj.zoom = obj.zoom * s
+  obj.oy = obj.oy + (tonumber(slide_y) or 0) * fade
+  obj.alpha = obj.alpha * clamp01(p + 0.05)
+elseif m == 4 then
+  local br = (tonumber(blur_range) or 36) * fade
+  apply_sm_gauss(br)
+  obj.alpha = obj.alpha * p
+elseif m == 5 then
+  -- 組み合わせ（v1.01）: チェックの付いた要素を順に掛け合わせる。
+  -- 透明度は「フェード」だけが担当する（他の要素と二重に薄めない）。
+  -- 拡大率は「バウンス」が拡大も含めて担当し、バウンスが無ければ「拡大」、どちらも無ければフェードの小さな拡大。
+  -- Y のスライドは「スライド」が担当し、バウンス単独のときだけバウンスが持つ。
+  -- 1 つも付いていなければフェードだけ（モード fade と同じ）。
+  local function on(v) return v == 1 or v == true end
+  local u_slide = on(c_slide)
+  local u_scale = on(c_scale)
+  local u_fade = on(c_fade)
+  local u_bounce = on(c_bounce)
+  local u_blur = on(c_blur)
+  if not (u_slide or u_scale or u_fade or u_bounce or u_blur) then
+    u_fade = true
+  end
+  local sf = (tonumber(scale_from) or 0) / 100
+  if u_slide then
+    obj.ox = obj.ox + (tonumber(slide_x) or 0) * fade
+    obj.oy = obj.oy + (tonumber(slide_y) or 0) * fade
+  end
+  if u_bounce then
+    local amp = tonumber(bounce_amp) or 0.18
+    local bounce = 0
+    if phase == "in" then
+      local u = clamp01(t / math.max(0.01, tin))
+      bounce = amp * math.sin(u * math.pi * 3) * math.exp(-4 * u)
+    end
+    local s = sf + (1 - sf) * p + bounce * (1 - fade)
+    if s < 0 then s = 0 end
+    obj.zoom = obj.zoom * s
+    if not u_slide then
+      obj.oy = obj.oy + (tonumber(slide_y) or 0) * fade
+    end
+  elseif u_scale then
+    obj.zoom = obj.zoom * (sf + (1 - sf) * p)
+  elseif u_fade then
+    local sf_fade = 0.92
+    obj.zoom = obj.zoom * (sf_fade + (1 - sf_fade) * p)
+  end
+  if u_blur then
+    apply_sm_gauss((tonumber(blur_range) or 36) * fade)
+  end
+  if u_fade then
+    obj.alpha = obj.alpha * p
+  end
+end
+
+@放射バースト
+--label:HexScript
+--information:放射バースト@図形モーション_H v1.00 by HexBrowns
+--filter
+
+--track0:カーブ,0,1,0,0.001
+--track@progress:進行度,-1.00,100.00,-1.00,0.01
+
+--group:バースト
+--track@stagger:スタガー(秒),0.00,5.00,0.15,0.01
+--track@in_sec:IN(秒),0.01,10.00,0.35,0.01
+--track@distance:飛距離,0.00,2000.00,200.00,0.1
+--track@spin:回転差,-1800.00,1800.00,90.00,0.1
+--track@scale_from:開始拡大%,0.00,200.00,40.00,0.1
+--check@use_alpha:不透明度,1
+--group
+
+local function clamp01(t)
+  if t < 0 then return 0 end
+  if t > 1 then return 1 end
+  return t
+end
+
+-- 端点の読みを減らす（検証: AI/scripts/図形モーション_H/verify_shape_motion.py）。
+-- スタガーで開始前の個体（u が 0）は読みを 3 回から 0 回にする。
+local function sample_curve(u)
+  u = clamp01(u)
+  if u <= 0 then
+    return 0
+  end
+  local total = obj.totaltime or 0
+  if total < 1e-9 then
+    return u
+  end
+  local st = obj.getvalue(0, 0.0)
+  local ed = obj.getvalue(0, 0.0, -1)
+  local range = ed - st
+  if math.abs(range) < 1e-9 then
+    return u
+  end
+  return (obj.getvalue(0, total * u) - st) / range
+end
+
+local function resolve_progress(u_auto)
+  local pr = tonumber(progress)
+  if pr == nil or pr < 0 then
+    return sample_curve(u_auto)
+  end
+  return sample_curve(clamp01(pr / 100))
+end
+
+local do_alpha = (use_alpha == 1 or use_alpha == true)
+local n = obj.num
+if n == nil or n < 1 then n = 1 end
+local i = obj.index or 0
+local stg = tonumber(stagger) or 0
+local delay = 0
+if n > 1 and stg > 0 then
+  delay = (i / (n - 1)) * stg
+end
+
+local tin = math.max(0.01, tonumber(in_sec) or 0.35)
+local t = obj.time or 0
+local p = resolve_progress(clamp01((t - delay) / tin))
+local w = 1 - p
+
+local ang = 0
+if n > 1 then
+  ang = (i / n) * math.pi * 2
+else
+  ang = -math.pi * 0.5
+end
+local dist = (tonumber(distance) or 200) * w
+obj.ox = obj.ox + math.cos(ang) * dist
+obj.oy = obj.oy + math.sin(ang) * dist
+obj.rz = obj.rz + (tonumber(spin) or 90) * w
+
+local sf = (tonumber(scale_from) or 40) / 100
+obj.zoom = obj.zoom * (sf + (1 - sf) * p)
+if do_alpha then
+  obj.alpha = obj.alpha * p
+end

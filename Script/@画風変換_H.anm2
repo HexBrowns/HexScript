@@ -1,0 +1,1708 @@
+--[[
+画風変換_H v1.00 by HexBrowns
+HexBrowns Non-Commercial License 1.0
+
+Copyright (c) 2026 HexBrowns
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this
+software and associated documentation files (the "Software"), to use, copy, modify,
+merge, publish and distribute the Software, as long as the Software and modified
+versions of it are not commercialized.
+
+Commercializing means selling the Software or a modified version of it, or bundling
+it with a paid product or service.
+
+Using the Software to produce videos, images and other works is permitted, including
+works for which the user receives payment or revenue.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+  切り絵       : 明るさを段に切り、暗い段ほど手前の紙として、影・切り口の明暗・紙目を付ける
+  浮世絵       : 流れに沿った主線・色面の平坦化・限られた色数・版ずれ・ばれん目・和紙で木版画風にする
+  装飾モザイク : 輪郭に沿って向きをそろえた四角いタイルと目地で描き直す（配置は decorative_mosaic.mod2）
+  材質化       : 明るさの起伏を領域に分け、陶器・鉱物・酸化金属・羊皮紙・氷晶・布地の材質に描き直す
+
+仕様: AI/specifications/20261009_画風変換_H_spec.md
+
+版の履歴
+  切り絵 v1.10（2026-10-13）明るさの基準（今まで / Oklab。既定は今までで v1.00 と同じ）を足した。
+    仕様: AI/specifications/20261013_色空間拡張_spec.md。検証器: AI/scripts/画風変換_H/verify_colorspace_ext.py
+  切り絵 v1.11・浮世絵 v1.01・材質化 v1.01（2026-10-13）4K・横長の巨大素材で cache と tempbuffer の枠を超えないように、
+    元の画像を退避しない・ぼかしと線を縮めた解像度で求める。収まらなければ効果を掛けない（FHD の絵は変わらない）。
+    AI/scripts/issues/20261013_cache_budget_4k_wide_materials.md
+
+※このコメント内で行頭に 「＠」 を置かないこと（ファイル名が @ 始まりなので節の区切りになる）
+]]
+
+@切り絵
+--information:切り絵@画風変換_H v1.11.1 by HexBrowns
+--label:HexScript
+--filter
+--select@levels:階層数=5,3=3,4=4,5=5,6=6,7=7,8=8
+--select@cut_basis:明るさの基準=0,今まで=0,Oklab=2
+--track@depth:奥行き,0,24,6,0.1
+--track@shadow:影,0,100,45,0.1
+--track@step_amt:段差,0,100,55,0.1
+--track@grain:紙目,0,100,18,0.1
+--track@light:光の角度,-180,180,135,0.1
+--track@src_color:元色,0,100,70,0.1
+--color@paper:紙色,0xffffff
+--track@smooth:切り口のなめらかさ,0,10,2,0.1
+--track@seed:シード,0,10000,0,1
+--track@apply:適用量,0,100,100,0.1
+--[[pixelshader@ps_cut_blur:
+Texture2D src : register(t0);
+cbuffer constant0 : register(b0) {
+    float2 size;
+    float2 dir;
+    float sigma;
+    float radius;
+};
+// 1 方向のガウスぼかし（乗算済みのまま）
+float4 ps_cut_blur(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    int2 mx = int2(size) - int2(1, 1);
+    int r = int(radius);
+    float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+    float wsum = 0.0;
+    [loop] for (int k = -r; k <= r; k++) {
+        float wk = exp(-0.5 * float(k * k) / (sigma * sigma));
+        acc += src.Load(int3(clamp(ip + int2(dir) * k, int2(0, 0), mx), 0)) * wk;
+        wsum += wk;
+    }
+    return acc / wsum;
+}
+]]
+--[[pixelshader@ps_cut_shrink:
+Texture2D src : register(t0);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float2 src_size;
+    float2 dst_size;
+};
+// 任意の倍率で縮める（v1.11。cache の枠に収めるときだけ使う）。
+// 1 画素は元の画像の対応する範囲を n x n 点の双線形で平均する（乗算済みのまま）
+float4 ps_cut_shrink(float4 pos : SV_Position) : SV_Target {
+    float2 ratio = src_size / max(dst_size, float2(1.0, 1.0));
+    int n = clamp(int(ceil(max(ratio.x, ratio.y) * 0.5)), 1, 8);
+    float2 o = floor(pos.xy) * ratio;
+    float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+    [loop] for (int j = 0; j < n; j++) {
+        [loop] for (int i = 0; i < n; i++) {
+            float2 q = o + (float2(float(i), float(j)) + 0.5) * ratio / float(n);
+            acc += src.SampleLevel(smp, q / src_size, 0);
+        }
+    }
+    return acc / float(n * n);
+}
+]]
+--[[pixelshader@ps_cut_final:
+Texture2D src : register(t0);
+Texture2D blr : register(t1);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float3 paper;
+    float apply;
+    float2 size;
+    float2 light_dir;
+    float levels;
+    float depth_px;
+    float shadow;
+    float step_amt;
+    float grain;
+    float src_color;
+    float seed;
+    float cut_basis;   // 明るさの基準（0 今まで = Rec.709 をガンマのまま / 2 Oklab の L）。v1.10 で末尾に足した
+    float blur_scaled; // 1 ならぼかした画像は縮めてある（cache の枠に収めるため）。双線形で読む。v1.11 で末尾に足した
+};
+// ==== colorspace.hlsl ここから（AI/tools/sync_colorspace.py が書き写す。直すのは正本） ====
+// colorspace.hlsl v1.01 — 色空間の変換・補間・色相回転・色差（HexBrowns）
+// 正本: AI/tools/assets/colorspace.hlsl。各スクリプトの印の間へは AI/tools/sync_colorspace.py が書き写す（写しを直さない）
+// Lua 側の同じ式: Script/EffectUtils_ColorSpace.lua。机上検証: AI/scripts/色空間拡張/verify_colorspace.py
+//
+// 色はすべてストレート（乗算済みでない）の sRGB（0〜1）で受け渡す。
+// 色空間の番号（全スクリプト共通。@図形グラデーション_H と同じ）
+//   0 sRGB / 1 リニア / 2 Oklab / 3 HSV / 4 HSL / 5 Lab / 6 LCh / 7 Oklch / 8 XYZ / 9 HWB
+// 色相のある色空間（3 / 4 / 6 / 7 / 9）は x に色相（0〜1 周）を置く。
+//   HSV (h, s, v) / HSL (h, s, l) / HWB (h, w, b) / LCh (h, C, L) / Oklch (h, C, L)
+// Lab は D65 の白（XYZ を経由。CSS の lab() は D50 なので値は少し違う）。
+// 色差の種類: 0 RGB / 1 YCbCr（色差だけ。明るさを見ない）/ 2 Oklab / 3 CIEDE2000。
+//   どれも黒と白の差がおよそ 1 になるように割ってある（YCbCr は明るさを見ないので黒と白は 0）
+
+#define CS_TAU 6.28318530717958647692
+
+float cs_lin1(float c) {
+    return c <= 0.04045 ? c / 12.92 : pow(abs((c + 0.055) / 1.055), 2.4);
+}
+
+float cs_srgb1(float c) {
+    return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(abs(c), 1.0 / 2.4) - 0.055;
+}
+
+float3 cs_to_linear(float3 c) {
+    return float3(cs_lin1(c.r), cs_lin1(c.g), cs_lin1(c.b));
+}
+
+// リニア → sRGB。範囲外は切り詰める
+float3 cs_to_srgb(float3 c) {
+    float3 s = saturate(c);
+    return float3(cs_srgb1(s.r), cs_srgb1(s.g), cs_srgb1(s.b));
+}
+
+float cs_cbrt(float x) {
+    return sign(x) * pow(abs(x), 1.0 / 3.0);
+}
+
+// Oklab（Björn Ottosson, 2020）
+float3 cs_linear_to_oklab(float3 c) {
+    float l = 0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b;
+    float m = 0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b;
+    float s = 0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b;
+    float l_ = cs_cbrt(l);
+    float m_ = cs_cbrt(m);
+    float s_ = cs_cbrt(s);
+    return float3(
+        0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+        1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+        0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_);
+}
+
+float3 cs_oklab_to_linear(float3 c) {
+    float l_ = c.x + 0.3963377774 * c.y + 0.2158037573 * c.z;
+    float m_ = c.x - 0.1055613458 * c.y - 0.0638541728 * c.z;
+    float s_ = c.x - 0.0894841775 * c.y - 1.2914855480 * c.z;
+    float l = l_ * l_ * l_;
+    float m = m_ * m_ * m_;
+    float s = s_ * s_ * s_;
+    return float3(
+         4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s);
+}
+
+// sRGB（D65）のリニア ⇔ XYZ（IEC 61966-2-1）
+float3 cs_linear_to_xyz(float3 c) {
+    return float3(
+        0.4124564 * c.r + 0.3575761 * c.g + 0.1804375 * c.b,
+        0.2126729 * c.r + 0.7151522 * c.g + 0.0721750 * c.b,
+        0.0193339 * c.r + 0.1191920 * c.g + 0.9503041 * c.b);
+}
+
+float3 cs_xyz_to_linear(float3 c) {
+    return float3(
+         3.2404542 * c.x - 1.5371385 * c.y - 0.4985314 * c.z,
+        -0.9692660 * c.x + 1.8760108 * c.y + 0.0415560 * c.z,
+         0.0556434 * c.x - 0.2040259 * c.y + 1.0572252 * c.z);
+}
+
+// CIE 15: ε = 216/24389、κ = 24389/27
+float cs_lab_f(float t) {
+    return t > 0.008856452 ? cs_cbrt(t) : (903.2963 * t + 16.0) / 116.0;
+}
+
+float cs_lab_finv(float f) {
+    float f3 = f * f * f;
+    return f3 > 0.008856452 ? f3 : (116.0 * f - 16.0) / 903.2963;
+}
+
+float3 cs_xyz_to_lab(float3 c) {
+    float fx = cs_lab_f(c.x / 0.95047);
+    float fy = cs_lab_f(c.y);
+    float fz = cs_lab_f(c.z / 1.08883);
+    return float3(116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz));
+}
+
+float3 cs_lab_to_xyz(float3 c) {
+    float fy = (c.x + 16.0) / 116.0;
+    float fx = fy + c.y / 500.0;
+    float fz = fy - c.z / 200.0;
+    return float3(cs_lab_finv(fx) * 0.95047, cs_lab_finv(fy), cs_lab_finv(fz) * 1.08883);
+}
+
+// (L, a, b) → (色相 0〜1 周, C, L)
+float3 cs_lab_to_polar(float3 v) {
+    return float3(frac(atan2(v.z, v.y) / CS_TAU + 1.0), length(float2(v.y, v.z)), v.x);
+}
+
+float3 cs_polar_to_lab(float3 p) {
+    return float3(p.z, p.y * cos(p.x * CS_TAU), p.y * sin(p.x * CS_TAU));
+}
+
+float cs_hue_of(float3 c, float mx, float mn) {
+    float d = mx - mn;
+    float h = 0.0;
+    if (d > 0.000001) {
+        if (mx == c.r) {
+            h = (c.g - c.b) / d;
+        } else if (mx == c.g) {
+            h = (c.b - c.r) / d + 2.0;
+        } else {
+            h = (c.r - c.g) / d + 4.0;
+        }
+    }
+    return frac(h / 6.0 + 1.0);
+}
+
+float3 cs_hue_rgb(float h) {
+    float3 p = abs(frac(float3(h, h, h) + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
+    return saturate(p - 1.0);
+}
+
+float3 cs_rgb_to_hsv(float3 c) {
+    float mx = max(c.r, max(c.g, c.b));
+    float mn = min(c.r, min(c.g, c.b));
+    float s = mx > 0.000001 ? (mx - mn) / mx : 0.0;
+    return float3(cs_hue_of(c, mx, mn), s, mx);
+}
+
+float3 cs_hsv_to_rgb(float3 c) {
+    return c.z * lerp(float3(1.0, 1.0, 1.0), cs_hue_rgb(c.x), saturate(c.y));
+}
+
+float3 cs_rgb_to_hsl(float3 c) {
+    float mx = max(c.r, max(c.g, c.b));
+    float mn = min(c.r, min(c.g, c.b));
+    float l = (mx + mn) * 0.5;
+    float den = 1.0 - abs(2.0 * l - 1.0);
+    float s = den > 0.000001 ? (mx - mn) / den : 0.0;
+    return float3(cs_hue_of(c, mx, mn), s, l);
+}
+
+float3 cs_hsl_to_rgb(float3 c) {
+    float chroma = (1.0 - abs(2.0 * c.z - 1.0)) * saturate(c.y);
+    return (cs_hue_rgb(c.x) - 0.5) * chroma + c.z;
+}
+
+float3 cs_rgb_to_hwb(float3 c) {
+    float mx = max(c.r, max(c.g, c.b));
+    float mn = min(c.r, min(c.g, c.b));
+    return float3(cs_hue_of(c, mx, mn), mn, 1.0 - mx);
+}
+
+float3 cs_hwb_to_rgb(float3 c) {
+    float w = max(c.y, 0.0);
+    float b = max(c.z, 0.0);
+    float sum = w + b;
+    if (sum > 1.0) {
+        w = w / sum;
+        b = b / sum;
+    }
+    return cs_hue_rgb(c.x) * (1.0 - w - b) + w;
+}
+
+// リニアが sRGB の範囲に入っているか。float32 の誤差の分だけ、値の大きさに比例して許す
+// （決まった幅で許すと、値の小さい暗い色で切り詰めたときに色相がずれる）
+bool cs_in_gamut(float3 lin) {
+    float e = max(abs(lin.r), max(abs(lin.g), abs(lin.b))) * 0.000002 + 0.000000001;
+    return all(lin >= -e) && all(lin <= 1.0 + e);
+}
+
+// Oklch (h, C, L) をリニアへ。sRGB に無い色は、明るさと色相を保ったまま C を下げて収める（二分探索 16 回）
+float3 cs_oklch_to_linear_fit(float3 p) {
+    float3 lab = cs_polar_to_lab(p);
+    float3 lin = cs_oklab_to_linear(lab);
+    if (!cs_in_gamut(lin)) {
+        float lo = 0.0;
+        float hi = max(p.y, 0.0);
+        [loop]
+        for (int i = 0; i < 16; i++) {
+            float mid = (lo + hi) * 0.5;
+            float3 t = cs_oklab_to_linear(cs_polar_to_lab(float3(p.x, mid, p.z)));
+            if (cs_in_gamut(t)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lin = cs_oklab_to_linear(cs_polar_to_lab(float3(p.x, lo, p.z)));
+    }
+    return lin;
+}
+
+// sRGB → 色空間の値
+float3 cs_to_space(float3 c, float space) {
+    float3 r = c;
+    if (space > 8.5) {
+        r = cs_rgb_to_hwb(c);
+    } else if (space > 7.5) {
+        r = cs_linear_to_xyz(cs_to_linear(c));
+    } else if (space > 6.5) {
+        r = cs_lab_to_polar(cs_linear_to_oklab(cs_to_linear(c)));
+    } else if (space > 5.5) {
+        r = cs_lab_to_polar(cs_xyz_to_lab(cs_linear_to_xyz(cs_to_linear(c))));
+    } else if (space > 4.5) {
+        r = cs_xyz_to_lab(cs_linear_to_xyz(cs_to_linear(c)));
+    } else if (space > 3.5) {
+        r = cs_rgb_to_hsl(c);
+    } else if (space > 2.5) {
+        r = cs_rgb_to_hsv(c);
+    } else if (space > 1.5) {
+        r = cs_linear_to_oklab(cs_to_linear(c));
+    } else if (space > 0.5) {
+        r = cs_to_linear(c);
+    }
+    return r;
+}
+
+// 色空間の値 → sRGB（0〜1）。Oklch だけは C を下げて sRGB に収め、ほかは切り詰める
+float3 cs_from_space(float3 v, float space) {
+    float3 r = saturate(v);
+    if (space > 8.5) {
+        r = saturate(cs_hwb_to_rgb(v));
+    } else if (space > 7.5) {
+        r = cs_to_srgb(cs_xyz_to_linear(v));
+    } else if (space > 6.5) {
+        r = cs_to_srgb(cs_oklch_to_linear_fit(v));
+    } else if (space > 5.5) {
+        r = cs_to_srgb(cs_xyz_to_linear(cs_lab_to_xyz(cs_polar_to_lab(v))));
+    } else if (space > 4.5) {
+        r = cs_to_srgb(cs_xyz_to_linear(cs_lab_to_xyz(v)));
+    } else if (space > 3.5) {
+        r = saturate(cs_hsl_to_rgb(v));
+    } else if (space > 2.5) {
+        r = saturate(cs_hsv_to_rgb(v));
+    } else if (space > 1.5) {
+        r = cs_to_srgb(cs_oklab_to_linear(v));
+    } else if (space > 0.5) {
+        r = cs_to_srgb(v);
+    }
+    return r;
+}
+
+bool cs_is_polar(float space) {
+    return (space > 2.5 && space < 4.5) || (space > 5.5 && space < 7.5) || space > 8.5;
+}
+
+// 色相を持たない（無彩色の）値か
+bool cs_no_hue(float3 v, float space) {
+    bool r = v.y < 0.0001;
+    if (space > 8.5) {
+        r = v.y + v.z > 0.9999;
+    } else if (space > 6.5) {
+        r = v.y < 0.0002;
+    } else if (space > 5.5) {
+        r = v.y < 0.05;
+    }
+    return r;
+}
+
+// 色空間の値どうしの補間。a0 / a1 は不透明度で、乗算済みのまま混ぜる（透明へ向かっても黒ずまない。CSS と同じ）。
+// 色相のある色空間では色相だけは乗算せず、無彩色の側は相手の色相に合わせる。hue_long > 0.5 で長い方を回る。
+// 戻り値の xyz は色空間の値（cs_from_space で sRGB に戻す）、w は不透明度
+float4 cs_mix_values(float3 v0, float a0, float3 v1, float a1, float u, float space, float hue_long) {
+    float a = lerp(a0, a1, u);
+    float3 v = v0;
+    if (cs_is_polar(space)) {
+        float3 x0 = v0;
+        float3 x1 = v1;
+        if (cs_no_hue(x0, space)) {
+            x0.x = x1.x;
+        } else if (cs_no_hue(x1, space)) {
+            x1.x = x0.x;
+        }
+        float dh = x1.x - x0.x;
+        if (hue_long > 0.5) {
+            if (dh > 0.0 && dh < 0.5) {
+                dh = dh - 1.0;
+            } else if (dh <= 0.0 && dh > -0.5) {
+                dh = dh + 1.0;
+            }
+        } else {
+            if (dh > 0.5) {
+                dh = dh - 1.0;
+            } else if (dh < -0.5) {
+                dh = dh + 1.0;
+            }
+        }
+        float2 yz = lerp(float2(x0.y, x0.z) * a0, float2(x1.y, x1.z) * a1, u);
+        yz = a > 0.000001 ? yz / a : lerp(float2(x0.y, x0.z), float2(x1.y, x1.z), u);
+        v = float3(frac(x0.x + dh * u + 1.0), yz.x, yz.y);
+    } else {
+        float3 pc = lerp(v0 * a0, v1 * a1, u);
+        v = a > 0.000001 ? pc / a : lerp(v0, v1, u);
+    }
+    return float4(v, a);
+}
+
+// ストレートの sRGB 2 色を色空間で補間する。戻り値はストレートの sRGB と不透明度
+float4 cs_mix(float4 c0, float4 c1, float u, float space, float hue_long) {
+    float3 v0 = cs_to_space(c0.rgb, space);
+    float3 v1 = cs_to_space(c1.rgb, space);
+    float4 m = cs_mix_values(v0, c0.a, v1, c1.a, u, space, hue_long);
+    return float4(cs_from_space(m.xyz, space), m.w);
+}
+
+// 色相を turns 周だけ回す。space: 3 HSV / 4 HSL / 6 LCh / 7 Oklch / 9 HWB（それ以外は HSV）。
+// Oklch と LCh は明るさと C を保つ（Oklch は sRGB に無ければ C を下げる）
+float3 cs_hue_shift(float3 c, float turns, float space) {
+    float sp = cs_is_polar(space) ? space : 3.0;
+    float3 v = cs_to_space(c, sp);
+    v.x = frac(v.x + turns + 1.0);
+    return cs_from_space(v, sp);
+}
+
+// 鮮やかさを k 倍にする。space: 0 sRGB（Rec.709 の輝度との間で伸ばす。従来の式）/ 3 HSV / 4 HSL / 6 LCh / 7 Oklch
+float3 cs_scale_chroma(float3 c, float k, float space) {
+    float3 r = c;
+    if (cs_is_polar(space) && space < 8.5) {
+        float3 v = cs_to_space(c, space);
+        v.y = max(v.y * k, 0.0);
+        r = cs_from_space(v, space);
+    } else {
+        float y = dot(c, float3(0.2126, 0.7152, 0.0722));
+        r = saturate(lerp(float3(y, y, y), c, k));
+    }
+    return r;
+}
+
+// 明るさ（0〜1）。space: 0 sRGB（Rec.709 をガンマのまま。従来の式）/ 1 リニア（相対輝度 Y）/ 2・7 Oklab の L / 5・6 Lab の L / 3 HSV の V / 4 HSL の L
+float cs_lightness(float3 c, float space) {
+    float r = dot(c, float3(0.2126, 0.7152, 0.0722));
+    if (space > 6.5 && space < 7.5) {
+        r = cs_linear_to_oklab(cs_to_linear(c)).x;
+    } else if (space > 4.5 && space < 6.5) {
+        r = cs_xyz_to_lab(cs_linear_to_xyz(cs_to_linear(c))).x / 100.0;
+    } else if (space > 3.5 && space < 4.5) {
+        r = cs_rgb_to_hsl(c).z;
+    } else if (space > 2.5 && space < 3.5) {
+        r = max(c.r, max(c.g, c.b));
+    } else if (space > 1.5 && space < 2.5) {
+        r = cs_linear_to_oklab(cs_to_linear(c)).x;
+    } else if (space > 0.5 && space < 1.5) {
+        r = dot(cs_to_linear(c), float3(0.2126729, 0.7151522, 0.0721750));
+    }
+    return r;
+}
+
+// CIEDE2000（Sharma, Wu, Dalal 2005）。Lab（D65）の値どうし。戻り値は ΔE00（0〜100 程度）
+float cs_ciede2000(float3 lab1, float3 lab2) {
+    float c1 = length(lab1.yz);
+    float c2 = length(lab2.yz);
+    float cb = (c1 + c2) * 0.5;
+    float cb7 = pow(cb, 7.0);
+    float g = 0.5 * (1.0 - sqrt(cb7 / (cb7 + 6103515625.0)));
+    float a1p = lab1.y * (1.0 + g);
+    float a2p = lab2.y * (1.0 + g);
+    float c1p = length(float2(a1p, lab1.z));
+    float c2p = length(float2(a2p, lab2.z));
+    float h1p = (abs(a1p) + abs(lab1.z)) > 0.0 ? atan2(lab1.z, a1p) : 0.0;
+    float h2p = (abs(a2p) + abs(lab2.z)) > 0.0 ? atan2(lab2.z, a2p) : 0.0;
+    if (h1p < 0.0) {
+        h1p = h1p + CS_TAU;
+    }
+    if (h2p < 0.0) {
+        h2p = h2p + CS_TAU;
+    }
+    float dl = lab2.x - lab1.x;
+    float dc = c2p - c1p;
+    float dh = 0.0;
+    float hbp = h1p + h2p;
+    if (c1p * c2p > 0.0) {
+        dh = h2p - h1p;
+        if (dh > 3.14159265) {
+            dh = dh - CS_TAU;
+        } else if (dh < -3.14159265) {
+            dh = dh + CS_TAU;
+        }
+        if (abs(h1p - h2p) > 3.14159265) {
+            hbp = (h1p + h2p < CS_TAU) ? (h1p + h2p + CS_TAU) * 0.5 : (h1p + h2p - CS_TAU) * 0.5;
+        } else {
+            hbp = (h1p + h2p) * 0.5;
+        }
+    }
+    float dhh = 2.0 * sqrt(c1p * c2p) * sin(dh * 0.5);
+    float lbp = (lab1.x + lab2.x) * 0.5;
+    float cbp = (c1p + c2p) * 0.5;
+    float t = 1.0 - 0.17 * cos(hbp - 0.523598776) + 0.24 * cos(2.0 * hbp)
+        + 0.32 * cos(3.0 * hbp + 0.104719755) - 0.20 * cos(4.0 * hbp - 1.099557429);
+    float dtheta = 0.523598776 * exp(-pow((hbp * 57.29577951 - 275.0) / 25.0, 2.0));
+    float cbp7 = pow(cbp, 7.0);
+    float rc = 2.0 * sqrt(cbp7 / (cbp7 + 6103515625.0));
+    float l50 = (lbp - 50.0) * (lbp - 50.0);
+    float sl = 1.0 + 0.015 * l50 / sqrt(20.0 + l50);
+    float sc = 1.0 + 0.045 * cbp;
+    float sh = 1.0 + 0.015 * cbp * t;
+    float rt = -sin(2.0 * dtheta) * rc;
+    float tl = dl / sl;
+    float tc = dc / sc;
+    float th = dhh / sh;
+    return sqrt(max(tl * tl + tc * tc + th * th + rt * tc * th, 0.0));
+}
+
+// 2 色の差。metric: 0 RGB / 1 YCbCr（BT.709 の色差だけ）/ 2 Oklab / 3 CIEDE2000。黒と白の差がおよそ 1
+float cs_distance(float3 c0, float3 c1, float metric) {
+    float r = length(c0 - c1) * 0.57735027;
+    if (metric > 2.5) {
+        float3 l0 = cs_xyz_to_lab(cs_linear_to_xyz(cs_to_linear(c0)));
+        float3 l1 = cs_xyz_to_lab(cs_linear_to_xyz(cs_to_linear(c1)));
+        r = cs_ciede2000(l0, l1) / 100.0;
+    } else if (metric > 1.5) {
+        r = length(cs_linear_to_oklab(cs_to_linear(c0)) - cs_linear_to_oklab(cs_to_linear(c1)));
+    } else if (metric > 0.5) {
+        float3 d = c0 - c1;
+        float cb = dot(d, float3(-0.1146, -0.3854, 0.5));
+        float cr = dot(d, float3(0.5, -0.4542, -0.0458));
+        r = length(float2(cb, cr)) * 1.41421356;
+    }
+    return r;
+}
+// ==== colorspace.hlsl ここまで ====
+uint cut_hash(int2 c, uint s) {
+    uint h = ((uint)c.x * 1597334677u) ^ ((uint)c.y * 3812015801u) ^ (s * 2654435761u);
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return h;
+}
+float cut_u01(uint h) {
+    return float(h >> 8) * (1.0 / 16777216.0);
+}
+// バリューノイズ（格子の値をなめらかにつなぐ）
+float cut_noise(float2 p, uint s) {
+    float2 i = floor(p);
+    float2 f = p - i;
+    float2 u = f * f * (3.0 - 2.0 * f);
+    int2 c = int2(i);
+    float a = cut_u01(cut_hash(c, s));
+    float b = cut_u01(cut_hash(c + int2(1, 0), s));
+    float c2 = cut_u01(cut_hash(c + int2(0, 1), s));
+    float d = cut_u01(cut_hash(c + int2(1, 1), s));
+    return lerp(lerp(a, b, u.x), lerp(c2, d, u.x), u.y);
+}
+// ぼかした画像の画素 q（元の解像度の座標。外は端の画素）
+float4 cut_blr(int2 q) {
+    int2 mx = int2(size) - int2(1, 1);
+    q = clamp(q, int2(0, 0), mx);
+    float4 c = blr.Load(int3(q, 0));
+    if (blur_scaled > 0.5) c = blr.SampleLevel(smp, (float2(q) + 0.5) / size, 0);
+    return c;
+}
+// 段の高さ（暗いほど手前 = 高い）。透明な所は一番奥（0）
+float cut_height(int2 q) {
+    float4 c = cut_blr(q);
+    if (c.a <= 0.0001) {
+        return 0.0;
+    }
+    float y = saturate(dot(c.rgb / c.a, float3(0.2126, 0.7152, 0.0722)));
+    if (cut_basis > 1.5) {
+        // Oklab の L で切ると、段が見た目の明るさでほぼ等間隔になる
+        // （Rec.709 をガンマのままの値は、鮮やかな青・赤を見た目より暗く数える。純色の青で 0.07、L では 0.45）
+        y = saturate(cs_linear_to_oklab(cs_to_linear(saturate(c.rgb / c.a))).x);
+    }
+    float i = min(floor(y * levels), levels - 1.0);
+    return (levels - 1.0 - i) / (levels - 1.0);
+}
+// 明るさを段に切り、暗い段ほど手前の紙として、光の方から落ちる影・切り口の明暗・紙目を付ける。形（アルファ）は元のまま
+float4 ps_cut_final(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    float4 c0 = src.Load(int3(ip, 0));
+    if (c0.a <= 0.0) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    float3 st0 = c0.rgb / c0.a;
+    float4 cb = cut_blr(ip);
+    float3 stb = (cb.a > 0.0001) ? cb.rgb / cb.a : st0;
+    float d = cut_height(ip);
+    // 影: 光の方へたどって、より高い段があれば遮られる（近いほど濃い）
+    float occ = 0.0;
+    int n = int(depth_px);
+    [loop] for (int s = 1; s <= n; s++) {
+        int2 q = ip + int2(round(light_dir * float(s)));
+        if (cut_height(q) > d + 0.001) {
+            occ = max(occ, 1.0 - float(s) / (depth_px + 1.0));
+        }
+    }
+    // 切り口: 高さの勾配の逆（低い側を向いた切り口の面）が光に向いていれば明るく、反対は暗く
+    float gx = cut_height(ip + int2(1, 0)) - cut_height(ip - int2(1, 0));
+    float gy = cut_height(ip + int2(0, 1)) - cut_height(ip - int2(0, 1));
+    float gl = length(float2(gx, gy));
+    float edge = 0.0;
+    if (gl > 0.0001) {
+        edge = dot(-float2(gx, gy) / gl, light_dir) * saturate(gl * (levels - 1.0));
+    }
+    // 紙目: 横に伸ばした繊維のバリューノイズ 2 オクターブ
+    uint sd = (uint)seed;
+    float fib = cut_noise(float2(pos.x / 18.0, pos.y / 5.0), sd) * 0.65 + cut_noise(float2(pos.x / 7.0, pos.y / 2.0), sd + 7u) * 0.35;
+    float3 base = lerp(paper * (0.85 + 0.15 * d), stb, src_color);
+    float3 col = base * (1.0 - shadow * occ * 0.6) * (1.0 + step_amt * 0.35 * edge) * (1.0 + grain * 0.3 * (fib - 0.5));
+    col = saturate(col);
+    float3 o = lerp(st0, col, apply);
+    return float4(o * c0.a, c0.a);
+}
+]]
+
+local obj, math = obj, math
+
+-- 切り絵: 明るさを段に切り、暗い段ほど手前の紙として、影・切り口の明暗・紙目を付ける。
+-- 仕様: AI/specifications/20261009_画風変換_H_spec.md の 3.1。検証器: AI/scripts/画風変換_H/verify_cutout.py
+
+if apply <= 0 then return end
+local w, h = obj.w, obj.h
+if w < 2 or h < 2 then return end
+-- v1.11: 元の画像は cache に退避せず object のまま読む（ぼかさないときはぼかした画像も object）。ぼかしの 2 枚が
+-- cache と tempbuffer の枠（1600 万ドット）に収まらなければ、縮めてぼかし、合成で双線形に読む
+-- （AI/scripts/issues/20261013_cache_budget_4k_wide_materials.md）
+local blr, blur_scaled = "object", 0
+if smooth >= 0.3 then
+  local budget = require("EffectUtils_Budget")
+  local sc = budget.scale(0, 2 * w * h)
+  if not sc then
+    budget.refuse("切り絵@画風変換_H", w, h)
+    return
+  end
+  local bw, bh, sig, from = w, h, smooth, "object"
+  if sc < 1 then
+    bw, bh, sig, from = math.max(1, math.ceil(w * sc)), math.max(1, math.ceil(h * sc)), smooth * sc, "cache:cut/b"
+    obj.clearbuffer(from, bw, bh)
+    obj.pixelshader("ps_cut_shrink", from, {"object"}, { w, h, bw, bh }, "copy", "clamp")
+    blur_scaled = 1
+  end
+  local r = math.min(64, math.ceil(sig * 3))
+  obj.clearbuffer("cache:cut/t", bw, bh)
+  obj.pixelshader("ps_cut_blur", "cache:cut/t", {from}, { bw, bh, 1, 0, sig, r }, "copy")
+  obj.clearbuffer("cache:cut/b", bw, bh)
+  obj.pixelshader("ps_cut_blur", "cache:cut/b", {"cache:cut/t"}, { bw, bh, 0, 1, sig, r }, "copy")
+  blr = "cache:cut/b"
+end
+-- 光の角度は光が来る向き（0 = 右、90 = 上。画面は Y が下なので sin の符号を返す）
+local th = math.rad(light)
+local pr, pg, pb = RGB(paper)
+obj.pixelshader("ps_cut_final", "object", {"object", blr}, {
+  pr / 255, pg / 255, pb / 255, apply / 100,
+  w, h, math.cos(th), -math.sin(th),
+  levels, depth, shadow / 100, step_amt / 100,
+  grain / 100, src_color / 100, seed, cut_basis,
+  blur_scaled,
+}, "copy", "clamp")
+
+@浮世絵
+--information:浮世絵@画風変換_H v1.01.1 by HexBrowns
+--label:HexScript
+--filter
+--track@strength:強さ,0,100,100,0.1
+--select@quality:品質=1,標準=0,高品質=1,最高品質=2
+--group:主線
+--track@line_w:線の太さ,0,100,50,0.1
+--track@line_flow:線の流れ,0,100,50,0.1
+--track@line_amt:線の量,0,100,50,0.1
+--track@line_dark:線の濃さ,0,100,85,0.1
+--color@line_col:主線色,nil
+-- 主線色の未指定は墨の黒（0x1e1a18）
+--group
+--group:色面
+--track@flatten:平坦化,0,100,60,0.1
+--select@colors:色数=6,2=2,3=3,4=4,5=5,6=6,7=7,8=8,9=9,10=10,11=11,12=12,13=13,14=14,15=15,16=16
+--track@misreg:版ずれ,0,100,30,0.1
+--group
+--group:紙
+--track@baren:ばれん目,0,100,40,0.1
+--track@washi:和紙,0,100,50,0.1
+--track@seed:シード,0,10000,0,1
+--group
+--[[pixelshader@ps_uk_half:
+Texture2D src : register(t0);
+cbuffer constant0 : register(b0) {
+    float2 src_size;
+    float2 dst_size;
+};
+// 1/2 に縮める（2x2 の平均）。透明な所は白の紙として扱う（ストレートの色を白の上に重ねた色。アルファは 1）
+float4 ps_uk_half(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy) * 2;
+    int2 mx = int2(src_size) - int2(1, 1);
+    float3 acc = float3(0.0, 0.0, 0.0);
+    [unroll] for (int j = 0; j < 2; j++) {
+        [unroll] for (int i = 0; i < 2; i++) {
+            float4 c = src.Load(int3(min(ip + int2(i, j), mx), 0));
+            acc += c.rgb + (1.0 - c.a) * float3(1.0, 1.0, 1.0);
+        }
+    }
+    return float4(acc * 0.25, 1.0);
+}
+]]
+--[[pixelshader@ps_uk_tensor:
+Texture2D src : register(t0);
+cbuffer constant0 : register(b0) {
+    float2 size;
+};
+float uk_y(int2 q) {
+    int2 mx = int2(size) - int2(1, 1);
+    return dot(src.Load(int3(clamp(q, int2(0, 0), mx), 0)).rgb, float3(0.2126, 0.7152, 0.0722));
+}
+// 明るさの Sobel から構造テンソル (E, F, G) = (gx², gx·gy, gy²)
+float4 ps_uk_tensor(float4 pos : SV_Position) : SV_Target {
+    int2 p = int2(pos.xy);
+    float tl = uk_y(p + int2(-1, -1));
+    float t = uk_y(p + int2(0, -1));
+    float tr = uk_y(p + int2(1, -1));
+    float l = uk_y(p + int2(-1, 0));
+    float r = uk_y(p + int2(1, 0));
+    float bl = uk_y(p + int2(-1, 1));
+    float b = uk_y(p + int2(0, 1));
+    float br = uk_y(p + int2(1, 1));
+    float gx = (tr + 2.0 * r + br - tl - 2.0 * l - bl) * 0.25;
+    float gy = (bl + 2.0 * b + br - tl - 2.0 * t - tr) * 0.25;
+    return float4(gx * gx, gx * gy, gy * gy, 1.0);
+}
+]]
+--[[pixelshader@ps_uk_blur:
+Texture2D src : register(t0);
+cbuffer constant0 : register(b0) {
+    float2 size;
+    float2 dir;
+    float sigma;
+    float radius;
+};
+// 1 方向のガウスぼかし（構造テンソル）
+float4 ps_uk_blur(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    int2 mx = int2(size) - int2(1, 1);
+    int r = int(radius);
+    float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+    float wsum = 0.0;
+    [loop] for (int k = -r; k <= r; k++) {
+        float wk = exp(-0.5 * float(k * k) / (sigma * sigma));
+        acc += src.Load(int3(clamp(ip + int2(dir) * k, int2(0, 0), mx), 0)) * wk;
+        wsum += wk;
+    }
+    return acc / wsum;
+}
+]]
+--[[pixelshader@ps_uk_dog:
+Texture2D src : register(t0);
+Texture2D ten : register(t1);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float2 size;
+    float sigma_c;
+    float k_ratio;
+    float tau;
+};
+// 流れの接線 t（構造テンソルの小さい固有値の固有ベクトル）。縁が無ければ (1, 0)
+float2 uk_tangent(float2 p) {
+    float3 e = ten.SampleLevel(smp, p / size, 0).rgb;
+    float d = sqrt(max((e.x - e.z) * (e.x - e.z) + 4.0 * e.y * e.y, 0.0));
+    float lam = 0.5 * (e.x + e.z - d);
+    float2 t = float2(e.y, lam - e.x);
+    float l = length(t);
+    if (l < 1e-8) {
+        t = float2(lam - e.z, e.y);
+        l = length(t);
+    }
+    return (l > 1e-8) ? t / l : float2(1.0, 0.0);
+}
+float uk_lum(float2 p) {
+    float4 c = src.SampleLevel(smp, p / size, 0);
+    float3 w = c.rgb + (1.0 - c.a) * float3(1.0, 1.0, 1.0);
+    return dot(w, float3(0.2126, 0.7152, 0.0722));
+}
+// 勾配の向き（接線に直交）に 1 次元の DoG。σs = k_ratio·σc、DoG = Gc − τ·Gs
+float4 ps_uk_dog(float4 pos : SV_Position) : SV_Target {
+    float2 p = pos.xy;
+    float2 t = uk_tangent(p);
+    float2 g = float2(-t.y, t.x);
+    float ss = sigma_c * k_ratio;
+    int r = int(ceil(ss * 2.5));
+    float sc = 0.0;
+    float sw = 0.0;
+    float wcs = 0.0;
+    float wss = 0.0;
+    [loop] for (int k = -r; k <= r; k++) {
+        float x = float(k);
+        float wc = exp(-0.5 * x * x / (sigma_c * sigma_c));
+        float ws = exp(-0.5 * x * x / (ss * ss));
+        float v = uk_lum(p + g * x);
+        sc += wc * v;
+        sw += ws * v;
+        wcs += wc;
+        wss += ws;
+    }
+    float dog = sc / wcs - tau * sw / wss;
+    return float4(dog, dog, dog, 1.0);
+}
+]]
+--[[pixelshader@ps_uk_lic:
+Texture2D dogt : register(t0);
+Texture2D ten : register(t1);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float2 size;
+    float length_px;
+    float step_px;
+    float eps;
+    float phi;
+};
+float2 uk_tangent2(float2 p) {
+    float3 e = ten.SampleLevel(smp, p / size, 0).rgb;
+    float d = sqrt(max((e.x - e.z) * (e.x - e.z) + 4.0 * e.y * e.y, 0.0));
+    float lam = 0.5 * (e.x + e.z - d);
+    float2 t = float2(e.y, lam - e.x);
+    float l = length(t);
+    if (l < 1e-8) {
+        t = float2(lam - e.z, e.y);
+        l = length(t);
+    }
+    return (l > 1e-8) ? t / l : float2(1.0, 0.0);
+}
+// DoG の応答を接線の流れに沿って両向きに積分し（ガウスの重み）、柔らかい二値にする（1 = 主線）
+float4 ps_uk_lic(float4 pos : SV_Position) : SV_Target {
+    float2 p0 = pos.xy;
+    float sm = max(length_px * 0.5, 0.5);
+    float acc = dogt.SampleLevel(smp, p0 / size, 0).r;
+    float wsum = 1.0;
+    int n = int(length_px / step_px);
+    [unroll] for (int side = 0; side < 2; side++) {
+        float2 p = p0;
+        float2 tprev = uk_tangent2(p0) * (side == 0 ? 1.0 : -1.0);
+        [loop] for (int k = 1; k <= n; k++) {
+            float2 t = uk_tangent2(p);
+            if (dot(t, tprev) < 0.0) {
+                t = -t;
+            }
+            p += t * step_px;
+            tprev = t;
+            float s = float(k) * step_px;
+            float w = exp(-0.5 * s * s / (sm * sm));
+            acc += dogt.SampleLevel(smp, p / size, 0).r * w;
+            wsum += w;
+        }
+    }
+    float h = acc / wsum;
+    float lv = saturate(-tanh(phi * (h - eps)));
+    return float4(lv, lv, lv, 1.0);
+}
+]]
+--[[pixelshader@ps_uk_median:
+Texture2D src : register(t0);
+cbuffer constant0 : register(b0) {
+    float2 size;
+    float edge_keep;
+};
+float3 uk_oklab(float3 c) {
+    float3 lin = (c <= 0.04045) ? c / 12.92 : pow((max(c, 0.0) + 0.055) / 1.055, 2.4);
+    float l = 0.4122214708 * lin.r + 0.5363325363 * lin.g + 0.0514459929 * lin.b;
+    float m = 0.2119034982 * lin.r + 0.6806995451 * lin.g + 0.1073969566 * lin.b;
+    float s = 0.0883024619 * lin.r + 0.2817188376 * lin.g + 0.6299787005 * lin.b;
+    l = pow(max(l, 0.0), 0.3333333);
+    m = pow(max(m, 0.0), 0.3333333);
+    s = pow(max(s, 0.0), 0.3333333);
+    return float3(0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+                  1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                  0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s);
+}
+// 3x3 のベクトル中央値（Oklab の L1 距離の、色差で重みを付けた和が最小の画素の色を採る）。反復すると色面が平らになり、縁は残る
+float4 ps_uk_median(float4 pos : SV_Position) : SV_Target {
+    int2 p = int2(pos.xy);
+    int2 mx = int2(size) - int2(1, 1);
+    float3 lab[9];
+    float3 rgb[9];
+    float3 cl = uk_oklab(src.Load(int3(p, 0)).rgb);
+    [unroll] for (int i = 0; i < 9; i++) {
+        uint ui = (uint)i;
+        int2 q = clamp(p + int2(int(ui % 3u) - 1, int(ui / 3u) - 1), int2(0, 0), mx);
+        float3 c = src.Load(int3(q, 0)).rgb;
+        rgb[i] = c;
+        lab[i] = uk_oklab(c);
+    }
+    float best = 1e9;
+    float3 pick = rgb[4];
+    [unroll] for (int a = 0; a < 9; a++) {
+        float sum = 0.0;
+        [unroll] for (int b = 0; b < 9; b++) {
+            float3 dc = lab[b] - cl;
+            float w = exp(-dot(dc, dc) / (edge_keep * edge_keep));
+            float3 d = abs(lab[a] - lab[b]);
+            sum += w * (d.x + d.y + d.z);
+        }
+        if (sum < best) {
+            best = sum;
+            pick = rgb[a];
+        }
+    }
+    return float4(pick, 1.0);
+}
+]]
+--[[pixelshader@ps_uk_final:
+Texture2D src : register(t0);
+Texture2D flat : register(t1);
+Texture2D line_t : register(t2);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float3 line_col;
+    float strength;
+    float2 size;
+    float levels;
+    float line_dark;
+    float misreg_px;
+    float baren;
+    float washi;
+    float seed;
+};
+uint uk_hash(int2 c, uint s) {
+    uint h = ((uint)c.x * 1597334677u) ^ ((uint)c.y * 3812015801u) ^ (s * 2654435761u);
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return h;
+}
+float uk_u01(uint h) {
+    return float(h >> 8) * (1.0 / 16777216.0);
+}
+float uk_noise(float2 p, uint s) {
+    float2 i = floor(p);
+    float2 f = p - i;
+    float2 u = f * f * (3.0 - 2.0 * f);
+    int2 c = int2(i);
+    float a = uk_u01(uk_hash(c, s));
+    float b = uk_u01(uk_hash(c + int2(1, 0), s));
+    float c2 = uk_u01(uk_hash(c + int2(0, 1), s));
+    float d = uk_u01(uk_hash(c + int2(1, 1), s));
+    return lerp(lerp(a, b, u.x), lerp(c2, d, u.x), u.y);
+}
+float3 uk_lin(float3 c) {
+    return (c <= 0.04045) ? c / 12.92 : pow((max(c, 0.0) + 0.055) / 1.055, 2.4);
+}
+float3 uk_enc(float3 c) {
+    c = max(c, 0.0);
+    return (c <= 0.0031308) ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+}
+float3 uk_to_lab(float3 c) {
+    float3 lin = uk_lin(c);
+    float l = pow(max(0.4122214708 * lin.r + 0.5363325363 * lin.g + 0.0514459929 * lin.b, 0.0), 0.3333333);
+    float m = pow(max(0.2119034982 * lin.r + 0.6806995451 * lin.g + 0.1073969566 * lin.b, 0.0), 0.3333333);
+    float s = pow(max(0.0883024619 * lin.r + 0.2817188376 * lin.g + 0.6299787005 * lin.b, 0.0), 0.3333333);
+    return float3(0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+                  1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                  0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s);
+}
+float3 uk_from_lab(float3 c) {
+    float l = c.x + 0.3963377774 * c.y + 0.2158037573 * c.z;
+    float m = c.x - 0.1055613458 * c.y - 0.0638541728 * c.z;
+    float s = c.x - 0.0894841775 * c.y - 1.2914855480 * c.z;
+    l = l * l * l;
+    m = m * m * m;
+    s = s * s * s;
+    float3 lin = float3(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+                        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+                        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s);
+    return saturate(uk_enc(lin));
+}
+// 段（0 = 暗い 〜 levels−1 = 明るい）と、その段の色（L を段の真ん中へ。境は段の 15% の幅でなめらかに）
+float uk_level(float3 lab) {
+    return min(floor(saturate(lab.x) * levels), levels - 1.0);
+}
+float3 uk_quant(float3 lab) {
+    float x = saturate(lab.x) * levels;
+    float k = min(floor(x), levels - 1.0);
+    float f = x - k;
+    float lo = (k + 0.5) / levels;
+    float hi = min(k + 1.5, levels - 0.5) / levels;
+    float t = smoothstep(0.925, 1.075, f);
+    return float3(lerp(lo, hi, t), lab.y, lab.z);
+}
+float4 ps_uk_final(float4 pos : SV_Position) : SV_Target {
+    float2 p = pos.xy;
+    float4 c0 = src.Load(int3(int2(p), 0));
+    if (c0.a <= 0.0) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    float3 st0 = c0.rgb / c0.a;
+    uint sd = (uint)seed;
+    // 版ずれ: 明るい段から順に、段 k の版を s_k ずらして重ねる（その場所の段が k の所だけ）
+    float3 paper_col = float3(0.96, 0.93, 0.86);
+    float3 col = paper_col;
+    int n = int(levels);
+    [loop] for (int k = n - 1; k >= 0; k--) {
+        float ang = uk_u01(uk_hash(int2(k, 17), sd)) * 6.2831853;
+        float amp = misreg_px * (0.4 + 0.6 * uk_u01(uk_hash(int2(k, 29), sd)));
+        float2 q = p - float2(cos(ang), sin(ang)) * amp;
+        float3 lab = uk_to_lab(flat.SampleLevel(smp, q / size, 0).rgb);
+        if (uk_level(lab) == float(k)) {
+            col = uk_from_lab(uk_quant(lab));
+        }
+    }
+    // ばれん目（140px の升ごとの同心円 × まだら）で版の色をかすれさせる
+    float2 cell = floor(p / 140.0);
+    float2 cc = (cell + 0.5) * 140.0 + (float2(uk_u01(uk_hash(int2(cell), sd + 3u)), uk_u01(uk_hash(int2(cell), sd + 4u))) - 0.5) * 60.0;
+    float ring = 0.5 + 0.5 * sin(length(p - cc) * 0.35 + uk_u01(uk_hash(int2(cell), sd + 5u)) * 6.28);
+    float mott = uk_noise(p / 9.0, sd + 6u);
+    col = lerp(col, paper_col, baren * 0.22 * ring * mott);
+    // 和紙（3 オクターブの繊維）
+    float fib = uk_noise(float2(p.x / 22.0, p.y / 7.0), sd + 9u) * 0.5 + uk_noise(float2(p.x / 9.0, p.y / 3.0), sd + 10u) * 0.3
+              + uk_noise(p / 2.5, sd + 11u) * 0.2;
+    col *= 1.0 + washi * 0.12 * (fib - 0.5);
+    // 主線
+    float ln = line_t.SampleLevel(smp, p / size, 0).r;
+    col = lerp(col, line_col, saturate(ln * line_dark));
+    col = saturate(col);
+    float3 o = lerp(st0, col, strength);
+    return float4(o * c0.a, c0.a);
+}
+]]
+
+local obj, math = obj, math
+
+-- 浮世絵: 流れに沿った主線（構造テンソルの接線・勾配方向の DoG・流れに沿った積分）、色面の平坦化（3x3 のベクトル中央値の反復）、
+-- 限られた色数（Oklab の L を段に）、版ずれ、ばれん目、和紙で木版画風にする。
+-- 仕様: AI/specifications/20261009_画風変換_H_spec.md の 3.2。検証器: AI/scripts/画風変換_H/verify_ukiyoe.py
+-- バッファ: src・dog・line（等倍）と tensor・t・fa・fb（1/2）で 1080p 8.3M ドット
+
+if strength <= 0 then return end
+local w, h = obj.w, obj.h
+if w < 4 or h < 4 then return end
+local hw, hh = math.ceil(w / 2), math.ceil(h / 2)
+local q = math.floor(quality + 0.5)
+local iters_max = (q == 0) and 4 or ((q == 1) and 6 or 8)
+local step_px = (q == 0) and 1.5 or 1.0
+
+-- v1.01: 元の画像は cache に退避せず object のまま読む。1/2 の 3 枚と、線（DoG・LIC）の 2 枚が cache と tempbuffer の枠
+-- （1600 万ドット）に収まらなければ、線を縮めた解像度で求める（σ・長さ・歩幅も同じ倍率。合成は双線形で読む）
+-- （AI/scripts/issues/20261013_cache_budget_4k_wide_materials.md）
+local budget = require("EffectUtils_Budget")
+local ls = budget.scale(3 * hw * hh, 2 * w * h)
+if not ls then
+  budget.refuse("浮世絵@画風変換_H", w, h)
+  return
+end
+local lw, lh = w, h
+if ls < 1 then lw, lh = math.max(1, math.ceil(w * ls)), math.max(1, math.ceil(h * ls)) end
+-- 構造テンソル（1/2）→ ぼかし
+obj.clearbuffer("cache:uk/fa", hw, hh)
+obj.pixelshader("ps_uk_half", "cache:uk/fa", {"object"}, { w, h, hw, hh }, "copy")
+obj.clearbuffer("cache:uk/ten", hw, hh)
+obj.pixelshader("ps_uk_tensor", "cache:uk/ten", {"cache:uk/fa"}, { hw, hh }, "copy")
+local ts = (1 + 4 * line_flow / 100) / 2
+local tr = math.max(1, math.ceil(ts * 3))
+obj.clearbuffer("cache:uk/t", hw, hh)
+obj.pixelshader("ps_uk_blur", "cache:uk/t", {"cache:uk/ten"}, { hw, hh, 1, 0, ts, tr }, "copy")
+obj.pixelshader("ps_uk_blur", "cache:uk/ten", {"cache:uk/t"}, { hw, hh, 0, 1, ts, tr }, "copy")
+-- 主線: 勾配方向の DoG → 流れに沿った積分（等倍）
+local sigma_c = 0.6 + 2.4 * line_w / 100
+obj.clearbuffer("cache:uk/dog", lw, lh)
+obj.pixelshader("ps_uk_dog", "cache:uk/dog", {"object", "cache:uk/ten"}, { lw, lh, sigma_c * ls, 1.6, 0.98 }, "copy", "clamp")
+local len = 2 + 10 * line_flow / 100
+-- しきい値: DoG は明暗差 0.9 の縁で −0.09、明暗差 0.2 の縁で −0.02 前後、平らな所は 0〜+0.02（τ = 0.98 のため）。
+-- 線の量 0 で強い縁だけ、既定の 50 で明暗差 0.2 の縁にも線、100 で弱い縁まで（机上で風景の絵を見て決めた）
+local eps = -0.012 + 0.012 * line_amt / 100
+obj.clearbuffer("cache:uk/line", lw, lh)
+obj.pixelshader("ps_uk_lic", "cache:uk/line", {"cache:uk/dog", "cache:uk/ten"}, { lw, lh, len * ls, step_px * ls, eps, 80 }, "copy", "clamp")
+-- 色面の平坦化（1/2、平坦化に応じて 0〜反復の上限）
+local iters = math.floor(flatten / 100 * iters_max + 0.5)
+local a, b = "cache:uk/fa", "cache:uk/t"
+for _ = 1, iters do
+  obj.clearbuffer(b, hw, hh)
+  obj.pixelshader("ps_uk_median", b, {a}, { hw, hh, 0.12 }, "copy")
+  a, b = b, a
+end
+local lr, lg, lb = RGB(line_col or 0x1e1a18)
+obj.pixelshader("ps_uk_final", "object", {"object", a, "cache:uk/line"}, {
+  lr / 255, lg / 255, lb / 255, strength / 100,
+  w, h, colors, line_dark / 100,
+  misreg / 100 * 10, baren / 100, washi / 100, seed,
+}, "copy", "clamp")
+
+@装飾モザイク
+--information:装飾モザイク@画風変換_H v1.00.1 by HexBrowns
+--label:HexScript
+--filter
+--track@strength:強さ,0,100,100,0.1
+--track@laying:敷設,0,100,100,0.1
+--select@lay_order:敷設の順番=0,決まった順=0,中心から=1,縁から=2,ランダム=3
+--select@quality:品質=1,標準=0,高品質=1,最高品質=2
+--group:タイル
+--track@tile_size:大きさ,4,200,14,0.1
+--track@grout_w:目地幅,0,20,1.5,0.1
+--track@aspect:細長さ,100,300,100,0.1
+--track@jitter:乱れ,0,100,40,0.1
+--track@detail:細部,0,100,50,0.1
+--track@align:整列,0,100,100,0.1
+--track@edge_det:エッジ検出,0,100,50,0.1
+--track@seed:シード,0,10000,0,1
+--group
+--group:見た目
+--track@relief:立体感,0,100,50,0.1
+--track@varia:色むら,0,100,20,0.1
+--color@grout_col:目地色,0xffffff
+--track@grout_amt:目地濃度,0,100,100,0.1
+--group
+--[[pixelshader@ps_dm_grid:
+Texture2D src : register(t0);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float2 size;
+    float cell_px;
+};
+// 1 マス（cell_px 四方）の明るさ（ストレート）とアルファの平均（4x4 点）。R = 明るさ、G = アルファ
+float4 ps_dm_grid(float4 pos : SV_Position) : SV_Target {
+    float2 base = floor(pos.xy) * cell_px;
+    float ya = 0.0;
+    float aa = 0.0;
+    [unroll] for (int j = 0; j < 4; j++) {
+        [unroll] for (int i = 0; i < 4; i++) {
+            float2 p = base + (float2(float(i), float(j)) + 0.5) * (cell_px / 4.0);
+            float4 c = src.SampleLevel(smp, min(p, size - 0.5) / size, 0);
+            ya += dot(c.rgb, float3(0.2126, 0.7152, 0.0722));
+            aa += c.a;
+        }
+    }
+    float a = aa / 16.0;
+    float y = (a > 0.0001) ? ya / aa : 0.0;
+    return float4(saturate(y), saturate(a), 0.0, 1.0);
+}
+]]
+--[[pixelshader@ps_dm_final:
+Texture2D src : register(t0);
+Texture2D ids : register(t1);
+Texture2D tiles : register(t2);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float3 grout_col;
+    float strength;
+    float2 size;
+    float2 grid;
+    float cell_px;
+    float tile_px;
+    float aspect;
+    float grout_px;
+    float lay_thr;
+    float relief;
+    float varia;
+    float grout_amt;
+    float seed;
+};
+// RGB に詰めた 24bit の値（RGBA16F に置いても 8bit の値は丸めで戻る）
+float dm_24(float4 c) {
+    float3 v = round(c.rgb * 255.0);
+    return v.r * 65536.0 + v.g * 256.0 + v.b;
+}
+float dm_hash(uint a, uint s) {
+    uint h = a * 1597334677u ^ s * 2654435761u;
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return float(h >> 8) * (1.0 / 16777216.0);
+}
+// タイルの記録（1 タイル = 4 テクセル: 中心 x・中心 y（1/16 マス）、向き（π = 2^24 − 1）、順位）
+void dm_tile(uint i, out float2 c, out float ang, out float rank) {
+    int2 b = int2(int((i & 255u) * 4u), int(i >> 8));
+    c = float2(dm_24(tiles.Load(int3(b, 0))), dm_24(tiles.Load(int3(b + int2(1, 0), 0)))) / 16.0 * cell_px;
+    ang = dm_24(tiles.Load(int3(b + int2(2, 0), 0))) / 16777215.0 * 3.14159265;
+    rank = dm_24(tiles.Load(int3(b + int2(3, 0), 0)));
+}
+// 周り 3x3 のマスのタイルのうち、この画素を覆う四角（向きと細長さで回した長方形から目地の半分を引いたもの）を選ぶ。
+// 覆わなければ目地。敷設の順位がしきい値以上のタイルは元のまま
+float4 ps_dm_final(float4 pos : SV_Position) : SV_Target {
+    float2 p = pos.xy;
+    float4 c0 = src.Load(int3(int2(p), 0));
+    if (c0.a <= 0.0) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    float3 st0 = c0.rgb / c0.a;
+    int2 gc = clamp(int2(floor(p / cell_px)), int2(0, 0), int2(grid) - int2(1, 1));
+    float ra = sqrt(aspect);
+    float hx = tile_px * ra * 0.5 - grout_px * 0.5;
+    float hy = tile_px / ra * 0.5 - grout_px * 0.5;
+    float best_e = -1e9;
+    float best_id = 0.0;
+    float2 best_c = float2(0.0, 0.0);
+    float2 best_uv = float2(0.0, 0.0);
+    float best_rank = 0.0;
+    float best_ang = 0.0;
+    bool any_laid = false;
+    [unroll] for (int k = 0; k < 9; k++) {
+        uint uk = (uint)k;
+        int dx = int(uk % 3u) - 1;
+        int dy = int(uk / 3u) - 1;
+        int2 q = clamp(gc + int2(dx, dy), int2(0, 0), int2(grid) - int2(1, 1));
+        float id = dm_24(ids.Load(int3(q, 0)));
+        if (id > 0.5) {
+            float2 c;
+            float ang;
+            float rank;
+            dm_tile((uint)(id - 1.0), c, ang, rank);
+            if (rank < lay_thr) {
+                any_laid = true;
+            }
+            float sa = sin(ang);
+            float ca = cos(ang);
+            float2 d = p - c;
+            float u = d.x * ca + d.y * sa;
+            float v = -d.x * sa + d.y * ca;
+            float e = min(hx - abs(u), hy - abs(v));
+            if (e >= 0.0 && e > best_e) {
+                best_e = e;
+                best_id = id;
+                best_c = c;
+                best_uv = float2(u, v);
+                best_rank = rank;
+                best_ang = ang;
+            }
+        }
+    }
+    float3 res = st0;
+    if (best_id > 0.5) {
+        if (best_rank < lay_thr) {
+            float4 tc = src.SampleLevel(smp, best_c / size, 0);
+            float3 col = (tc.a > 0.0001) ? tc.rgb / tc.a : st0;
+            col *= 1.0 + varia * (dm_hash((uint)best_id, (uint)seed) - 0.5);
+            // 立体感: 縁から内側へ暗くし、左上を向いた縁を明るく
+            float bw = max(tile_px * 0.15, 1.0);
+            float t = saturate(best_e / bw);
+            float shade = lerp(1.0 - 0.45 * relief, 1.0, t);
+            float2 nl = ((hx - abs(best_uv.x)) < (hy - abs(best_uv.y))) ? float2(sign(best_uv.x), 0.0) : float2(0.0, sign(best_uv.y));
+            float sa2 = sin(best_ang);
+            float ca2 = cos(best_ang);
+            float2 ns = float2(nl.x * ca2 - nl.y * sa2, nl.x * sa2 + nl.y * ca2);
+            shade += relief * 0.35 * (1.0 - t) * dot(ns, float2(-0.7071, -0.7071));
+            res = saturate(col * shade);
+        }
+    } else if (any_laid) {
+        res = lerp(st0, grout_col, grout_amt);
+    }
+    float3 o = lerp(st0, res, strength);
+    return float4(o * c0.a, c0.a);
+}
+]]
+
+local obj, math = obj, math
+
+-- 装飾モザイク: 輪郭に沿って向きをそろえた四角いタイルと目地で描き直す。配置（距離変換・向きの場・Lloyd 法・敷設の順位）は
+-- decorative_mosaic.mod2（AI/plugins/DecorativeMosaic_H/）。描画はシェーダー。仕様: AI/specifications/20261009_画風変換_H_spec.md の 3.3。
+-- 検証器: AI/scripts/画風変換_H/verify_mosaic.py
+
+if strength <= 0 then return end
+local w, h = obj.w, obj.h
+if w < 4 or h < 4 then return end
+local G = _DECORATIVE_MOSAIC_H or { warned = {} }
+_DECORATIVE_MOSAIC_H = G
+local mod = obj.module("decorative_mosaic")
+if not mod then
+  if not G.warned.mod then
+    G.warned.mod = true
+    print("@warn", "[装飾モザイク@画風変換_H] decorative_mosaic.mod2 が見つかりません（Script/DecorativeMosaic_H/）")
+  end
+  return
+end
+
+-- 1 タイル = 6 マス。長い辺は 768 マスまで（それより細かい格子は作らない）
+local cell = math.max(tile_size / 6, math.max(w, h) / 768)
+local spacing = tile_size / cell
+local gw, gh = math.ceil(w / cell), math.ceil(h / cell)
+local q = math.floor(quality + 0.5)
+local iters = (q == 0) and 6 or ((q == 1) and 12 or 18)
+
+obj.copybuffer("cache:dm/src", "object")
+obj.clearbuffer("cache:dm/grid", gw, gh)
+obj.pixelshader("ps_dm_grid", "cache:dm/grid", {"cache:dm/src"}, { w, h, cell }, "copy", "clamp")
+local data, dw, dh = obj.getpixeldata("cache:dm/grid")
+if data == nil or dw ~= gw or dh ~= gh then return end
+local handle, n = mod.place(data, gw, gh, spacing, aspect / 100, jitter / 100, detail / 100, align / 100, edge_det / 100,
+  iters, lay_order, seed)
+if handle == nil or n == nil or n <= 0 then return end
+-- マスごとのタイルの番号（読んだバッファへ書き戻す）
+obj.clearbuffer("cache:dm/id", gw, gh)
+local pi, piw, pih = obj.getpixeldata("cache:dm/id")
+if pi == nil or piw ~= gw or pih ~= gh or mod.write_ids(handle, pi, gw, gh) ~= 1 then return end
+obj.putpixeldata("cache:dm/id", pi, gw, gh)
+-- タイルの記録（1 タイル = 4 テクセル、1 行に 256 タイル）
+local tw, th = 1024, math.max(1, math.ceil(n / 256))
+obj.clearbuffer("cache:dm/tile", tw, th)
+local pt, ptw, pth = obj.getpixeldata("cache:dm/tile")
+if pt == nil or ptw ~= tw or pth ~= th or mod.write_tiles(handle, pt, tw, th) ~= 1 then return end
+obj.putpixeldata("cache:dm/tile", pt, tw, th)
+
+local gr, gg, gb = RGB(grout_col)
+obj.pixelshader("ps_dm_final", "object", {"cache:dm/src", "cache:dm/id", "cache:dm/tile"}, {
+  gr / 255, gg / 255, gb / 255, strength / 100,
+  w, h, gw, gh,
+  cell, spacing * cell, aspect / 100, grout_w,
+  laying / 100 * n, relief / 100, varia / 100, grout_amt / 100,
+  seed,
+}, "copy", "clamp")
+
+@材質化
+--information:材質化@画風変換_H v1.01 by HexBrowns
+--label:HexScript
+--filter
+--track@strength:強さ,0,100,100,0.1
+--select@material:材質=0,陶器=0,鉱物=1,酸化金属=2,羊皮紙=3,氷晶=4,布地=5
+--select@quality:品質=1,標準=0,高品質=1
+--group:形
+--track@region:領域の細かさ,0,100,50,0.1
+--track@relief:起伏,0,200,100,0.1
+--track@scale:模様の大きさ,10,400,100,0.1
+--track@pattern:模様の強さ,0,100,70,0.1
+--group
+--group:色と光
+--track@src_color:元色,0,100,30,0.1
+--track@light:光の角度,-180,180,135,0.1
+--track@gloss:つや,0,200,100,0.1
+--track@seed:シード,0,10000,0,1
+--group
+--[[pixelshader@ps_mt_height:
+Texture2D src : register(t0);
+cbuffer constant0 : register(b0) {
+    float2 src_size;
+};
+// 1/2 の高さ（2x2 の平均の明るさ。透明な所は 0）
+float4 ps_mt_height(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy) * 2;
+    int2 mx = int2(src_size) - int2(1, 1);
+    float acc = 0.0;
+    [unroll] for (int j = 0; j < 2; j++) {
+        [unroll] for (int i = 0; i < 2; i++) {
+            float4 c = src.Load(int3(min(ip + int2(i, j), mx), 0));
+            acc += dot(c.rgb, float3(0.2126, 0.7152, 0.0722));
+        }
+    }
+    float hgt = acc * 0.25;
+    return float4(hgt, hgt, hgt, 1.0);
+}
+]]
+--[[pixelshader@ps_mt_blur:
+Texture2D src : register(t0);
+cbuffer constant0 : register(b0) {
+    float2 size;
+    float2 dir;
+    float sigma;
+    float radius;
+};
+// 1 方向のガウスぼかし（高さ）
+float4 ps_mt_blur(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    int2 mx = int2(size) - int2(1, 1);
+    int r = int(radius);
+    float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+    float wsum = 0.0;
+    [loop] for (int k = -r; k <= r; k++) {
+        float wk = exp(-0.5 * float(k * k) / (sigma * sigma));
+        acc += src.Load(int3(clamp(ip + int2(dir) * k, int2(0, 0), mx), 0)) * wk;
+        wsum += wk;
+    }
+    return acc / wsum;
+}
+]]
+--[[pixelshader@ps_mt_ptr:
+Texture2D hgt : register(t0);
+cbuffer constant0 : register(b0) {
+    float2 size;
+};
+// 周り 3x3 で一番高い画素を指す（自分が一番高ければ自分）。座標は整数のまま RG に置く（1/2 の 1920 までは RGBA16F で正確）
+float4 ps_mt_ptr(float4 pos : SV_Position) : SV_Target {
+    int2 p = int2(pos.xy);
+    int2 mx = int2(size) - int2(1, 1);
+    float best = hgt.Load(int3(p, 0)).r;
+    int2 bp = p;
+    [unroll] for (int k = 0; k < 9; k++) {
+        uint uk = (uint)k;
+        int2 q = clamp(p + int2(int(uk % 3u) - 1, int(uk / 3u) - 1), int2(0, 0), mx);
+        float v = hgt.Load(int3(q, 0)).r;
+        if (v > best + 1e-6) {
+            best = v;
+            bp = q;
+        }
+    }
+    return float4(float(bp.x), float(bp.y), 0.0, 1.0);
+}
+]]
+--[[pixelshader@ps_mt_jump:
+Texture2D ptr_t : register(t0);
+// ポインタジャンプ: 指す先の指す先へ（log₂ 回で頂上に着く）
+float4 ps_mt_jump(float4 pos : SV_Position) : SV_Target {
+    float2 a = ptr_t.Load(int3(int2(pos.xy), 0)).rg;
+    float2 b = ptr_t.Load(int3(int2(a + 0.5), 0)).rg;
+    return float4(b, 0.0, 1.0);
+}
+]]
+--[[pixelshader@ps_mt_rd:
+Texture2D st : register(t0);
+cbuffer constant0 : register(b0) {
+    float2 size;
+    float feed;
+    float kill;
+    float seed;
+    float init;
+};
+uint mt_hash(int2 c, uint s) {
+    uint h = ((uint)c.x * 1597334677u) ^ ((uint)c.y * 3812015801u) ^ (s * 2654435761u);
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return h;
+}
+// Gray-Scott の反応拡散 1 回（U = r、V = g）。init = 1 の回は種を置く（ハッシュでまばらに V = 1）
+float4 ps_mt_rd(float4 pos : SV_Position) : SV_Target {
+    int2 p = int2(pos.xy);
+    if (init > 0.5) {
+        float h = float(mt_hash(int2(uint2(p) / 3u), (uint)seed) >> 8) * (1.0 / 16777216.0);
+        float v0 = (h > 0.985) ? 1.0 : 0.0;
+        return float4(1.0 - v0 * 0.5, v0, 0.0, 1.0);
+    }
+    int2 mx = int2(size) - int2(1, 1);
+    float2 c = st.Load(int3(p, 0)).rg;
+    float2 lap = -c;
+    lap += 0.2 * st.Load(int3(clamp(p + int2(1, 0), int2(0, 0), mx), 0)).rg;
+    lap += 0.2 * st.Load(int3(clamp(p - int2(1, 0), int2(0, 0), mx), 0)).rg;
+    lap += 0.2 * st.Load(int3(clamp(p + int2(0, 1), int2(0, 0), mx), 0)).rg;
+    lap += 0.2 * st.Load(int3(clamp(p - int2(0, 1), int2(0, 0), mx), 0)).rg;
+    lap += 0.05 * st.Load(int3(clamp(p + int2(1, 1), int2(0, 0), mx), 0)).rg;
+    lap += 0.05 * st.Load(int3(clamp(p + int2(-1, 1), int2(0, 0), mx), 0)).rg;
+    lap += 0.05 * st.Load(int3(clamp(p + int2(1, -1), int2(0, 0), mx), 0)).rg;
+    lap += 0.05 * st.Load(int3(clamp(p + int2(-1, -1), int2(0, 0), mx), 0)).rg;
+    float uvv = c.r * c.g * c.g;
+    float u = c.r + (1.0 * lap.r - uvv + feed * (1.0 - c.r));
+    float v = c.g + (0.5 * lap.g + uvv - (kill + feed) * c.g);
+    return float4(saturate(u), saturate(v), 0.0, 1.0);
+}
+]]
+--[[pixelshader@ps_mt_final:
+Texture2D src : register(t0);
+Texture2D hgt : register(t1);
+Texture2D reg : register(t2);
+Texture2D rd : register(t3);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float2 size;
+    float2 light_dir;
+    float strength;
+    float material;
+    float relief;
+    float scale;
+    float pattern;
+    float src_color;
+    float gloss;
+    float seed;
+};
+uint mt_hash2(int2 c, uint s) {
+    uint h = ((uint)c.x * 1597334677u) ^ ((uint)c.y * 3812015801u) ^ (s * 2654435761u);
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return h;
+}
+float mt_u01(uint h) {
+    return float(h >> 8) * (1.0 / 16777216.0);
+}
+float mt_noise(float2 p, uint s) {
+    float2 i = floor(p);
+    float2 f = p - i;
+    float2 u = f * f * (3.0 - 2.0 * f);
+    int2 c = int2(i);
+    float a = mt_u01(mt_hash2(c, s));
+    float b = mt_u01(mt_hash2(c + int2(1, 0), s));
+    float c2 = mt_u01(mt_hash2(c + int2(0, 1), s));
+    float d = mt_u01(mt_hash2(c + int2(1, 1), s));
+    return lerp(lerp(a, b, u.x), lerp(c2, d, u.x), u.y);
+}
+float mt_fbm(float2 p, uint s) {
+    return mt_noise(p, s) * 0.5 + mt_noise(p * 2.03, s + 1u) * 0.3 + mt_noise(p * 4.1, s + 2u) * 0.2;
+}
+// ボロノイの縁までの近い距離（F2 − F1。ひびの線）
+float mt_voronoi_edge(float2 p, uint s) {
+    float2 i = floor(p);
+    float d1 = 9.0;
+    float d2 = 9.0;
+    [unroll] for (int k = 0; k < 9; k++) {
+        uint uk = (uint)k;
+        int2 c = int2(i) + int2(int(uk % 3u) - 1, int(uk / 3u) - 1);
+        float2 sp = float2(c) + float2(mt_u01(mt_hash2(c, s)), mt_u01(mt_hash2(c, s + 7u)));
+        float d = length(sp - p);
+        if (d < d1) {
+            d2 = d1;
+            d1 = d;
+        } else if (d < d2) {
+            d2 = d;
+        }
+    }
+    return d2 - d1;
+}
+// 材質ごとの模様の高さ（起伏に足す）と色。m: 0 陶器 / 1 鉱物 / 2 酸化金属 / 3 羊皮紙 / 4 氷晶 / 5 布地
+float mt_pattern_height(float2 p, float m, float hloc, float vrd) {
+    uint s = (uint)seed;
+    float2 q = p / scale;
+    if (m < 0.5) {
+        return -0.6 * (1.0 - smoothstep(0.0, 0.06, mt_voronoi_edge(q / 22.0, s)));
+    } else if (m < 1.5) {
+        return 0.25 * sin((hloc * 18.0 + mt_fbm(q / 30.0, s) * 4.0) * 3.14159);
+    } else if (m < 2.5) {
+        return 0.5 * vrd - 0.2 * mt_fbm(q / 6.0, s);
+    } else if (m < 3.5) {
+        return 0.15 * (mt_noise(float2(q.x / 20.0, q.y / 4.0), s) - 0.5);
+    } else if (m < 4.5) {
+        return 0.6 * vrd;
+    }
+    float wx = sin(q.x * 0.9);
+    float wy = sin(q.y * 0.9);
+    float over = (frac(floor(q.x * 0.9 / 3.14159) * 0.5 + floor(q.y * 0.9 / 3.14159) * 0.5) < 0.25) ? 1.0 : 0.0;
+    return 0.35 * lerp(abs(wy), abs(wx), over);
+}
+float4 ps_mt_final(float4 pos : SV_Position) : SV_Target {
+    float2 p = pos.xy;
+    float4 c0 = src.Load(int3(int2(p), 0));
+    if (c0.a <= 0.0) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    float3 st0 = c0.rgb / c0.a;
+    float2 hs = size * 0.5;
+    int2 hp = clamp(int2(p * 0.5), int2(0, 0), int2(hs) - int2(1, 1));
+    float h0 = hgt.SampleLevel(smp, p / size, 0).r;
+    // 領域: 頂上の座標。頂上の色を領域の色に、頂上からの高さの差を領域の中の位置にする
+    float2 peak = reg.Load(int3(hp, 0)).rg;
+    float hpk = hgt.Load(int3(int2(peak + 0.5), 0)).r;
+    float hloc = saturate(hpk - h0) * 4.0;
+    float4 pc = src.SampleLevel(smp, (peak * 2.0 + 1.0) / size, 0);
+    float3 pcol = (pc.a > 0.0001) ? pc.rgb / pc.a : st0;
+    bool border = false;
+    [unroll] for (int k = 0; k < 4; k++) {
+        int2 o = (k == 0) ? int2(1, 0) : ((k == 1) ? int2(-1, 0) : ((k == 2) ? int2(0, 1) : int2(0, -1)));
+        float2 pk2 = reg.Load(int3(clamp(hp + o, int2(0, 0), int2(hs) - int2(1, 1)), 0)).rg;
+        if (abs(pk2.x - peak.x) + abs(pk2.y - peak.y) > 0.5) {
+            border = true;
+        }
+    }
+    float vrd = rd.SampleLevel(smp, p / size, 0).g;
+    float m = material;
+    uint s = (uint)seed;
+    float2 q = p / scale;
+    // 色
+    float3 base;
+    float spec_k = 0.4;
+    float spec_pow = 32.0;
+    float metal = 0.0;
+    float lum = dot(pcol, float3(0.2126, 0.7152, 0.0722));
+    if (m < 0.5) {
+        base = lerp(float3(0.93, 0.90, 0.84), pcol, 0.55) * (0.9 + 0.1 * hloc);
+        spec_k = 0.9;
+        spec_pow = 90.0;
+    } else if (m < 1.5) {
+        float band = 0.5 + 0.5 * sin((hloc * 18.0 + mt_fbm(q / 30.0, s) * 4.0) * 3.14159);
+        base = lerp(pcol * 0.55, lerp(pcol, float3(0.95, 0.93, 0.90), 0.35), band);
+        spec_k = 0.5;
+        spec_pow = 48.0;
+    } else if (m < 2.5) {
+        float3 metal_col = lerp(float3(0.62, 0.36, 0.22), pcol, 0.35);
+        float patina = saturate(vrd * 1.6 + (0.5 - h0) * 0.6 + (mt_fbm(q / 12.0, s + 5u) - 0.5) * 0.8);
+        base = lerp(metal_col, float3(0.30, 0.62, 0.55), patina * pattern);
+        metal = 1.0 - patina;
+        spec_k = 0.8;
+        spec_pow = 40.0;
+    } else if (m < 3.5) {
+        float stain = mt_fbm(q / 60.0, s + 3u);
+        base = lerp(float3(0.90, 0.82, 0.64), float3(0.70, 0.55, 0.35), saturate(stain * 1.2 - 0.3 + (border ? 0.3 : 0.0)) * pattern);
+        base *= 0.85 + 0.15 * lum + 0.08 * (mt_noise(float2(q.x / 20.0, q.y / 4.0), s) - 0.5);
+        spec_k = 0.05;
+        spec_pow = 8.0;
+    } else if (m < 4.5) {
+        base = lerp(float3(0.70, 0.84, 0.95), float3(0.97, 0.99, 1.0), saturate(vrd * 1.5 * pattern + lum * 0.4));
+        base = lerp(base, st0, 0.15);
+        spec_k = 1.1;
+        spec_pow = 120.0;
+    } else {
+        base = pcol * (0.75 + 0.25 * mt_pattern_height(p, 5.0, hloc, vrd) / 0.35);
+        spec_k = 0.15;
+        spec_pow = 12.0;
+    }
+    base = lerp(base, st0, src_color);
+    // 境の線（陶器・鉱物は暗い・明るい筋、羊皮紙は染み、ほかは弱く）
+    if (border && pattern > 0.0) {
+        float3 vein = (m > 0.5 && m < 1.5) ? float3(0.95, 0.93, 0.88) : base * 0.55;
+        base = lerp(base, vein, 0.6 * pattern);
+    }
+    // 起伏: 高さ（1/2）と模様の高さの勾配から法線
+    float e = 1.0;
+    float hR = hgt.SampleLevel(smp, (p + float2(2.0, 0.0)) / size, 0).r;
+    float hL = hgt.SampleLevel(smp, (p - float2(2.0, 0.0)) / size, 0).r;
+    float hD = hgt.SampleLevel(smp, (p + float2(0.0, 2.0)) / size, 0).r;
+    float hU = hgt.SampleLevel(smp, (p - float2(0.0, 2.0)) / size, 0).r;
+    float pR = mt_pattern_height(p + float2(e, 0.0), m, hloc, vrd);
+    float pL = mt_pattern_height(p - float2(e, 0.0), m, hloc, vrd);
+    float pD = mt_pattern_height(p + float2(0.0, e), m, hloc, vrd);
+    float pU = mt_pattern_height(p - float2(0.0, e), m, hloc, vrd);
+    float gx = (hR - hL) * 6.0 * relief + (pR - pL) * 0.5 * pattern * relief;
+    float gy = (hD - hU) * 6.0 * relief + (pD - pU) * 0.5 * pattern * relief;
+    float3 n = normalize(float3(-gx, -gy, 1.0));
+    float3 l3 = normalize(float3(light_dir, 0.9));
+    float diff = saturate(dot(n, l3));
+    float3 hv = normalize(l3 + float3(0.0, 0.0, 1.0));
+    float sp = pow(saturate(dot(n, hv)), spec_pow) * spec_k * gloss;
+    float3 spec_col = lerp(float3(1.0, 1.0, 1.0), base, metal);
+    float3 col = base * (0.35 + 0.75 * diff) + spec_col * sp;
+    col = saturate(col);
+    float3 o = lerp(st0, col, strength);
+    return float4(o * c0.a, c0.a);
+}
+]]
+
+local obj, math = obj, math
+
+-- 材質化: 明るさの起伏を領域に分け（各画素から周りで一番高い隣をたどるポインタジャンプで頂上を求め、頂上が同じ画素を 1 つの領域に）、
+-- 陶器・鉱物・酸化金属・羊皮紙・氷晶・布地の材質の色と模様に描き直して、高さと模様の起伏で照らす。
+-- 氷晶と酸化金属の模様は Gray-Scott の反応拡散（1/2 で品質に応じて 16〜40 回）、ほかは手続きの模様。
+-- 仕様: AI/specifications/20261009_画風変換_H_spec.md の 3.4。検証器: AI/scripts/画風変換_H/verify_material.py
+
+if strength <= 0 then return end
+local w, h = obj.w, obj.h
+if w < 4 or h < 4 then return end
+local hw, hh = math.ceil(w / 2), math.ceil(h / 2)
+local m = math.floor(material + 0.5)
+local q = math.floor(quality + 0.5)
+
+-- v1.01: 元の画像は cache に退避せず object のまま読む。1/2 の作業用（高さ・ぼかし・領域の 2 枚、反応拡散ならさらに 2 枚）が
+-- cache と tempbuffer の枠（1600 万ドット）に収まらなければ、効果を掛けない（作業は 1/2 の解像度に決め打ちのため、それより下げない）
+-- （AI/scripts/issues/20261013_cache_budget_4k_wide_materials.md）
+if not require("EffectUtils_Budget").check("材質化@画風変換_H", w, h, hw * hh * ((m == 2 or m == 4) and 6 or 4) + 1) then return end
+-- 高さ（1/2）。領域の細かさが小さいほど強くぼかして、領域を大きくする
+obj.clearbuffer("cache:mt/h", hw, hh)
+obj.pixelshader("ps_mt_height", "cache:mt/h", {"object"}, { w, h }, "copy")
+local sigma = 0.6 + (1 - region / 100) * 6
+local r = math.max(1, math.ceil(sigma * 3))
+obj.clearbuffer("cache:mt/t", hw, hh)
+obj.pixelshader("ps_mt_blur", "cache:mt/t", {"cache:mt/h"}, { hw, hh, 1, 0, sigma, r }, "copy")
+obj.pixelshader("ps_mt_blur", "cache:mt/h", {"cache:mt/t"}, { hw, hh, 0, 1, sigma, r }, "copy")
+-- 領域: 一番高い隣を指し、ポインタジャンプで頂上へ（log₂ 回）
+obj.clearbuffer("cache:mt/pa", hw, hh)
+obj.pixelshader("ps_mt_ptr", "cache:mt/pa", {"cache:mt/h"}, { hw, hh }, "copy")
+local jumps = math.ceil(math.log(math.max(hw, hh)) / math.log(2)) + 1
+local a, b = "cache:mt/pa", "cache:mt/pb"
+obj.clearbuffer(b, hw, hh)
+for _ = 1, jumps do
+  obj.pixelshader("ps_mt_jump", b, {a}, {}, "copy")
+  a, b = b, a
+end
+-- 反応拡散（氷晶・酸化金属だけ）
+local rd = "cache:mt/zero"
+obj.clearbuffer("cache:mt/zero", 1, 1)
+if m == 2 or m == 4 then
+  local feed, kill = 0.0545, 0.062
+  if m == 2 then feed, kill = 0.039, 0.058 end
+  local iters = (q == 0) and 16 or 40
+  local ra, rb = "cache:mt/ra", "cache:mt/rb"
+  obj.clearbuffer(ra, hw, hh)
+  obj.clearbuffer(rb, hw, hh)
+  obj.pixelshader("ps_mt_rd", ra, {rb}, { hw, hh, feed, kill, seed, 1 }, "copy")
+  for _ = 1, iters do
+    obj.pixelshader("ps_mt_rd", rb, {ra}, { hw, hh, feed, kill, seed, 0 }, "copy")
+    ra, rb = rb, ra
+  end
+  rd = ra
+end
+local th = math.rad(light)
+obj.pixelshader("ps_mt_final", "object", {"object", "cache:mt/h", a, rd}, {
+  w, h, math.cos(th), -math.sin(th),
+  strength / 100, m, relief / 100, scale / 100,
+  pattern / 100, src_color / 100, gloss / 100, seed,
+}, "copy", "clamp")

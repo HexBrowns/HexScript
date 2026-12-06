@@ -1,0 +1,365 @@
+--[[
+HexBrowns Non-Commercial License 1.0
+
+Copyright (c) 2026 HexBrowns
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this
+software and associated documentation files (the "Software"), to use, copy, modify,
+merge, publish and distribute the Software, as long as the Software and modified
+versions of it are not commercialized.
+
+Commercializing means selling the Software or a modified version of it, or bundling
+it with a paid product or service.
+
+Using the Software to produce videos, images and other works is permitted, including
+works for which the user receives payment or revenue.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+走査開示_H - 画素（セル）を決まった順番で現す登場・退場の効果
+
+  ヒルベルト開示 : セルをヒルベルト曲線（または Z 順序）の順に現す
+  段階表示       : PNG の Adam7 インターレースの 7 段で、粗いブロックから細かくなるように現す
+  フィズルフェード : 全セルをちょうど 1 回ずつ、ランダムに見える順で現す（Wolfenstein 3D の画面遷移）
+
+共通の作り: セルごとに「順位」（0 以上 1 未満。全セルで重複なし）を求め、進行度がそこを越えたセルを出す。
+順位は画素の座標だけから決まるので、シークしても同じ絵になる（前のフレームに頼らない）。
+境目のぼかしは順位の幅（%）で少しずつ現し、境目の色はまさに現れつつあるセルに色を付ける。
+検証器: AI/scripts/走査開示_H/verify_scan.py
+
+※このコメント内で行頭に @ を置かないこと（セクションの区切りになる）。
+]]
+
+@ヒルベルト開示
+--information:ヒルベルト開示@走査開示_H v1.00 by HexBrowns
+--label:HexScript
+--filter
+--track@progress:進行度,0,100,50,0.01
+--track@cell:セルの大きさ,1,500,8,1
+--select@curve:曲線=0,ヒルベルト=0,Z順序=1
+--check@invert:反転,0
+--group:境目の設定,true
+--track@soft:境目のぼかし,0,100,0,0.01
+--track@edge_w:境目の色の幅,0,100,0,0.01
+--color@edge_col:境目の色,0xffffff
+--group
+--[[pixelshader@ps_scan_hilbert:
+// セル (cx, cy) の、2 のべき乗の正方格子上の曲線の位置を、格子の中にあるセルだけで数え直した番号（密な順位）にする。
+// 曲線の各段で、自分のいる四分の一より先に通る四分の一に入っている「格子の中のセル」の数を足していく。
+// ヒルベルトの向き（入れ替えと全ビット反転）は swp / cmp の 2 つの旗で持つ（Wikipedia の xy2d の rot と同じ変換）。
+Texture2D src : register(t0);
+cbuffer P : register(b0) {
+    float2 grid;      // 列数, 行数（セル）
+    float levels;     // 正方格子の一辺 = 2^levels
+    float front;      // 先頭の位置（Lua で進行度から作る）
+    float3 edge_col;
+    float soft;       // 境目のぼかし（順位の幅）
+    float edge_w;     // 境目の色の幅（順位の幅）
+    float invert;
+    float curve;      // 0 = ヒルベルト, 1 = Z 順序
+    float cell;
+};
+float4 ps_scan_hilbert(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    float4 c = src.Load(int3(ip, 0));
+    uint cs = (uint)cell;
+    uint cx = (uint)ip.x / cs;
+    uint cy = (uint)ip.y / cs;
+    uint cols = (uint)grid.x;
+    uint rows = (uint)grid.y;
+    uint lv = (uint)levels;
+    uint dense = 0;
+    uint swp = 0;
+    uint cmp = 0;
+    bool zord = (curve > 0.5);
+    [loop]
+    for (uint i = 0; i < lv; i++) {
+        uint k = lv - 1 - i;
+        uint s = 1u << k;
+        uint bx0 = (cx >> (k + 1)) << (k + 1);
+        uint by0 = (cy >> (k + 1)) << (k + 1);
+        uint ca = (cx >> k) & 1u;
+        uint cb = (cy >> k) & 1u;
+        uint lx = ((swp != 0) ? cb : ca) ^ cmp;
+        uint ly = ((swp != 0) ? ca : cb) ^ cmp;
+        uint q = zord ? (ca + 2u * cb) : ((3u * lx) ^ ly);
+        [loop]
+        for (uint j = 0; j < 4; j++) {
+            uint qa = j & 1u;
+            uint qb = j >> 1;
+            uint mx = ((swp != 0) ? qb : qa) ^ cmp;
+            uint my = ((swp != 0) ? qa : qb) ^ cmp;
+            uint qo = zord ? (qa + 2u * qb) : ((3u * mx) ^ my);
+            uint x0 = bx0 + qa * s;
+            uint y0 = by0 + qb * s;
+            uint nx = (cols > x0) ? min(cols - x0, s) : 0u;
+            uint ny = (rows > y0) ? min(rows - y0, s) : 0u;
+            dense += (qo < q) ? nx * ny : 0u;
+        }
+        if (ly == 0u) {
+            cmp ^= lx;
+            swp ^= 1u;
+        }
+    }
+    float rank = (float)dense / max(grid.x * grid.y, 1.0);
+    float d = front - rank;
+    float a = (soft > 0.0) ? saturate(d / soft) : ((d > 0.0) ? 1.0 : 0.0);
+    float e = 0.0;
+    if (edge_w > 0.0) {
+        e = (invert > 0.5) ? saturate(1.0 + d / edge_w) : saturate(1.0 - (d - soft) / edge_w);
+    }
+    if (invert > 0.5) a = 1.0 - a;
+    // 乗算済み: 色は edge_col * α へ寄せる
+    float3 rgb = lerp(c.rgb, edge_col * c.a, e);
+    return float4(rgb, c.a) * a;
+}
+]]
+
+local obj, math = obj, math
+local w, h = obj.w, obj.h
+if w <= 0 or h <= 0 then return end
+
+local p = math.min(math.max(progress / 100, 0), 1)
+local s = soft / 100
+local ew = edge_w / 100
+local inv = (invert == 1)
+
+-- 全部が見えて色も付かない状態は何もしない
+if ew <= 0 and ((not inv and p >= 1) or (inv and p <= 0)) then return end
+
+local cs = math.max(1, math.floor(cell + 0.5))
+local cols = math.ceil(w / cs)
+local rows = math.ceil(h / cs)
+local n, levels = 1, 0
+while n < math.max(cols, rows) do
+  n = n * 2
+  levels = levels + 1
+end
+
+-- 先頭の位置。通常は進行度 0 で順位 0 のセルも出ず、100 で全部が出て色も抜ける。
+-- 反転は同じ順に消えていく（0 で全部が見え色も付かず、100 で全部が消える）
+local front = p * (1 + s + ew)
+if inv then front = front - ew end
+
+local r = math.floor(edge_col / 65536) % 256 / 255
+local g = math.floor(edge_col / 256) % 256 / 255
+local b = edge_col % 256 / 255
+
+obj.pixelshader("ps_scan_hilbert", "object", { "object" }, {
+  cols, rows, levels, front,
+  r, g, b, s,
+  ew, inv and 1 or 0, curve, cs,
+})
+
+@段階表示
+--information:段階表示@走査開示_H v1.00 by HexBrowns
+--label:HexScript
+--filter
+--track@progress:進行度,0,100,50,0.01
+--track@cell:セルの大きさ,1,500,1,1
+--check@invert:反転,0
+--group:境目の設定,true
+--track@soft:境目のぼかし,0,100,0,0.01
+--track@edge_w:境目の色の幅,0,100,0,0.01
+--color@edge_col:境目の色,0xffffff
+--group
+--[[pixelshader@ps_scan_adam7:
+// PNG の Adam7。8x8 の単位の中の画素を 7 段に分け、段の順・段の中は上の行から・行の中は左から送る。
+//   段 : 開始 (x, y) / 間隔 (x, y) / ブロック (幅, 高さ)
+//   1  : (0,0) / (8,8) / (8,8)     2 : (4,0) / (8,8) / (4,8)     3 : (0,4) / (4,8) / (4,4)
+//   4  : (2,0) / (4,4) / (2,4)     5 : (0,2) / (2,4) / (2,2)     6 : (1,0) / (2,2) / (1,2)
+//   7  : (0,1) / (1,2) / (1,1)
+// 届いた画素はブロックの大きさに塗り広げて見せる（プログレッシブ表示）。セルを覆うブロックは各段で高々 1 つで、
+// その原点がその段の画素かどうかで決まる。段の順に重ねるので、最後に届いた段のブロックの色が見える。
+Texture2D src : register(t0);
+cbuffer P : register(b0) {
+    float2 grid;      // 列数, 行数（セル）
+    float2 img_size;
+    float3 edge_col;
+    float soft;
+    float edge_w;
+    float front;
+    float cell;
+};
+static const uint A7_XS[7] = { 0, 4, 0, 2, 0, 1, 0 };
+static const uint A7_YS[7] = { 0, 0, 4, 0, 2, 0, 1 };
+static const uint A7_LDX[7] = { 3, 3, 2, 2, 1, 1, 0 };
+static const uint A7_LDY[7] = { 3, 3, 3, 2, 2, 1, 1 };
+static const uint A7_LBW[7] = { 3, 2, 2, 1, 1, 0, 0 };
+static const uint A7_LBH[7] = { 3, 3, 2, 2, 1, 1, 0 };
+float4 ps_scan_adam7(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    uint cs = (uint)cell;
+    uint cx = (uint)ip.x / cs;
+    uint cy = (uint)ip.y / cs;
+    uint cols = (uint)grid.x;
+    uint rows = (uint)grid.y;
+    uint iw = (uint)img_size.x;
+    uint ih = (uint)img_size.y;
+    float total = max(grid.x * grid.y, 1.0);
+    float4 col = float4(0, 0, 0, 0);
+    uint off = 0;
+    [loop]
+    for (uint k = 0; k < 7; k++) {
+        uint xs = A7_XS[k];
+        uint ys = A7_YS[k];
+        uint ldx = A7_LDX[k];
+        uint ldy = A7_LDY[k];
+        uint wk = (cols > xs) ? (((cols - xs - 1u) >> ldx) + 1u) : 0u;
+        uint hk = (rows > ys) ? (((rows - ys - 1u) >> ldy) + 1u) : 0u;
+        uint bx = (cx >> A7_LBW[k]) << A7_LBW[k];
+        uint by = (cy >> A7_LBH[k]) << A7_LBH[k];
+        bool member = ((bx & ((1u << ldx) - 1u)) == xs) && ((by & ((1u << ldy) - 1u)) == ys);
+        if (member) {
+            uint rk = off + ((by - ys) >> ldy) * wk + ((bx - xs) >> ldx);
+            float rank = (float)rk / total;
+            float d = front - rank;
+            float a = (soft > 0.0) ? saturate(d / soft) : ((d > 0.0) ? 1.0 : 0.0);
+            float e = (edge_w > 0.0) ? saturate(1.0 - (d - soft) / edge_w) : 0.0;
+            uint px = min(bx * cs + cs / 2u, iw - 1u);
+            uint py = min(by * cs + cs / 2u, ih - 1u);
+            // ブロックの原点が自分のセルなら、セルの中の元の画素をそのまま出す（進行度 100 で元の絵に戻る）
+            bool own = (bx == cx) && (by == cy);
+            int2 sp = own ? ip : int2(int(px), int(py));
+            float4 smp_v = src.Load(int3(sp, 0));
+            float4 tinted = float4(lerp(smp_v.rgb, edge_col * smp_v.a, e), smp_v.a);
+            col = lerp(col, tinted, a);
+        }
+        off += wk * hk;
+    }
+    return col;
+}
+]]
+
+local obj, math = obj, math
+local w, h = obj.w, obj.h
+if w <= 0 or h <= 0 then return end
+
+local p = math.min(math.max(progress / 100, 0), 1)
+-- 反転は再生を逆向きにする（細かい段から粗い段へ戻り、最後に消える）
+if invert == 1 then p = 1 - p end
+local s = soft / 100
+local ew = edge_w / 100
+
+if ew <= 0 and p >= 1 then return end
+
+local cs = math.max(1, math.floor(cell + 0.5))
+local cols = math.ceil(w / cs)
+local rows = math.ceil(h / cs)
+local front = p * (1 + s + ew)
+
+local r = math.floor(edge_col / 65536) % 256 / 255
+local g = math.floor(edge_col / 256) % 256 / 255
+local b = edge_col % 256 / 255
+
+obj.pixelshader("ps_scan_adam7", "object", { "object" }, {
+  cols, rows, w, h,
+  r, g, b, s,
+  ew, front, cs,
+})
+
+@フィズルフェード
+--information:フィズルフェード@走査開示_H v1.00 by HexBrowns
+--label:HexScript
+--filter
+--track@progress:進行度,0,100,50,0.01
+--track@cell:セルの大きさ,1,500,4,1
+--track@seed:シード,0,9999,0,1
+--check@invert:反転,0
+--group:境目の設定,true
+--track@soft:境目のぼかし,0,100,0,0.01
+--track@edge_w:境目の色の幅,0,100,0,0.01
+--color@edge_col:境目の色,0xffffff
+--group
+--[[pixelshader@ps_scan_fizzle:
+// Wolfenstein 3D は LFSR（周期 2^n - 1）で全画素をちょうど 1 回ずつ訪ねた。シェーダーで LFSR を順位の数だけ回すのは重いので、
+// 同じ性質（全セルを重複なく 1 回ずつ・ランダムに見える順）を、2^m 上の可逆な整数の置換で作る。
+// 置換は「定数を足す・奇数を掛ける・上位を下位へ xor（xorshift）」の組で、どれも 2^m の上で 1 対 1。
+// 2^m はセル数以上の最小の 2 のべき乗。範囲外（>= セル数）に出たら同じ置換をもう一度掛ける（cycle-walking）。
+// 置換の巡回の中で範囲内に戻るまで進むので、範囲内の上で 1 対 1 になる。範囲外は半分未満なので平均 2 回足らずで止まる。
+Texture2D src : register(t0);
+cbuffer P : register(b0) {
+    float2 grid;      // 列数, 行数（セル）
+    float mbits;      // 2^mbits >= セル数
+    float front;
+    float3 edge_col;
+    float soft;
+    float edge_w;
+    float invert;
+    float seed;
+    float cell;
+};
+float4 ps_scan_fizzle(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    float4 c = src.Load(int3(ip, 0));
+    uint cs = (uint)cell;
+    uint cx = (uint)ip.x / cs;
+    uint cy = (uint)ip.y / cs;
+    uint cols = (uint)grid.x;
+    uint nn = cols * (uint)grid.y;
+    uint m = (uint)mbits;
+    uint mask = (1u << m) - 1u;
+    uint hm = (m + 1u) >> 1;
+    uint sd = (uint)seed;
+    uint k1 = (sd * 0x9E3779B9u + 0x85EBCA6Bu) & mask;
+    uint k2 = ((sd ^ 0x27D4EB2Fu) * 0x165667B1u + 0xC2B2AE35u) & mask;
+    uint x = cy * cols + cx;
+    [loop]
+    for (uint t = 0; t < 128; t++) {
+        x = (x + k1) & mask;
+        x = (x * 0x2C1B3C6Du) & mask;
+        x = x ^ (x >> hm);
+        x = (x ^ k2) & mask;
+        x = (x * 0x297A2D39u) & mask;
+        x = x ^ (x >> hm);
+        x = (x * 0x5BD1E995u) & mask;
+        x = x ^ (x >> hm);
+        if (x < nn) break;
+    }
+    float rank = (float)min(x, nn - 1u) / max((float)nn, 1.0);
+    float d = front - rank;
+    float a = (soft > 0.0) ? saturate(d / soft) : ((d > 0.0) ? 1.0 : 0.0);
+    float e = 0.0;
+    if (edge_w > 0.0) {
+        e = (invert > 0.5) ? saturate(1.0 + d / edge_w) : saturate(1.0 - (d - soft) / edge_w);
+    }
+    if (invert > 0.5) a = 1.0 - a;
+    float3 rgb = lerp(c.rgb, edge_col * c.a, e);
+    return float4(rgb, c.a) * a;
+}
+]]
+
+local obj, math = obj, math
+local w, h = obj.w, obj.h
+if w <= 0 or h <= 0 then return end
+
+local p = math.min(math.max(progress / 100, 0), 1)
+local s = soft / 100
+local ew = edge_w / 100
+local inv = (invert == 1)
+
+if ew <= 0 and ((not inv and p >= 1) or (inv and p <= 0)) then return end
+
+local cs = math.max(1, math.floor(cell + 0.5))
+local cols = math.ceil(w / cs)
+local rows = math.ceil(h / cs)
+local m = 1
+while 2 ^ m < cols * rows do m = m + 1 end
+
+local front = p * (1 + s + ew)
+if inv then front = front - ew end
+
+local r = math.floor(edge_col / 65536) % 256 / 255
+local g = math.floor(edge_col / 256) % 256 / 255
+local b = edge_col % 256 / 255
+
+obj.pixelshader("ps_scan_fizzle", "object", { "object" }, {
+  cols, rows, m, front,
+  r, g, b, s,
+  ew, inv and 1 or 0, math.floor(seed + 0.5), cs,
+})

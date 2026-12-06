@@ -14,7 +14,7 @@ v1.20: 環境遮蔽 v1.10。陰の作り方（ずらしてぼかす／固定／�
 ]]
 
 @環境遮蔽
---information:環境遮蔽@2Dライティング_H v1.10 by HexBrowns
+--information:環境遮蔽@2Dライティング_H v1.10.1 by HexBrowns
 --label:HexScript
 --filter
 --track@strength:強さ,0,200,100,0.1
@@ -26,7 +26,8 @@ v1.20: 環境遮蔽 v1.10。陰の作り方（ずらしてぼかす／固定／�
 --track@steps:サンプル数,2,32,8,1
 --select@ao_mode:陰の作り方=0,ずらしてぼかす=0,固定=1,ノイズのまま=2
 --track@pattern:模様の抑制,0,100,30,0.1
---color@shadow_color:陰の色,0x000000
+--color@shadow_color:陰の色,nil
+-- 陰の色の未指定は黒（0x000000）
 --select@blend:合成=0,通常=0,乗算=1
 --check@ao_only:陰だけ,0
 --check@spread:外へ広げる,0

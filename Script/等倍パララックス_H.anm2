@@ -1,0 +1,86 @@
+-- HexBrowns Non-Commercial License 1.0
+--
+-- Copyright (c) 2026 HexBrowns
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy of this
+-- software and associated documentation files (the "Software"), to use, copy, modify,
+-- merge, publish and distribute the Software, as long as the Software and modified
+-- versions of it are not commercialized.
+--
+-- Commercializing means selling the Software or a modified version of it, or bundling
+-- it with a paid product or service.
+--
+-- Using the Software to produce videos, images and other works is permitted, including
+-- works for which the user receives payment or revenue.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+-- INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+-- PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+-- HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-- OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+-- SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--information:等倍パララックス_H v0.11 by HexBrowns
+--label:HexScript
+
+--track@fz:偽Z,-10000,10000,0,0.1
+
+--[[
+見た目の大きさを変えずに、カメラ制御の移動で奥行きに応じた視差だけを出す。AviUtl2 準拠で偽Zの正が奥。
+
+1. 標準のカメラ（位置 (0,0,-d)・目標 原点）から見たとき、元の位置・大きさのまま見える座標へ、Z だけを偽Z 分ずらす
+   （中心からの横ずれを (基準の奥行き + 偽Z) / 基準の奥行き 倍する）
+2. 今のカメラから見た奥行きの比で拡大率を補正し、見た目の大きさを偽Z 無しのときと同じにする
+3. カメラが動くと、奥のものほど視差が小さく（手前ほど大きく）出る
+
+カメラ制御の対象でなければ何もしない。グループ制御に追加したときは、配下ごとに走り、配下の標準描画の座標を
+obj.getvalue で読んで補正する（グループ全体で 1 つの偽Z。グループの回転・拡大は考えない）。
+フィルタオブジェクトには対応しない。描画順序は本体の Z 順に任せている（手前の負が上に描かれる。実機で確認）。
+グループ制御の補正は v0.10 の PAX-06 で位置が合わなかったための修正（v0.11。実機未確認）。
+]]
+
+if fz == 0 then return end
+if obj.getoption("camera_mode") == 0 then return end
+
+local cam = obj.getoption("camera_param")
+local d = cam.d
+if not d or d <= 0 then return end
+
+-- 偽Z を足す前の位置。グループ制御に追加したときは obj.x / y / z がグループ制御の値になるので、
+-- 配下の標準描画の座標（obj.getvalue）を足す（グループの回転・拡大は考えない）
+local px = obj.x + obj.ox
+local py = obj.y + obj.oy
+local pz = obj.z + obj.oz
+if obj.layer ~= obj.effect_layer then
+  px = px + (tonumber((obj.getvalue("x"))) or 0)
+  py = py + (tonumber((obj.getvalue("y"))) or 0)
+  pz = pz + (tonumber((obj.getvalue("z"))) or 0)
+end
+
+-- 標準のカメラから見た奥行き。偽Z で手前に入りすぎないよう、奥行き 1 を下限にする
+local depth_ref = pz + d
+if depth_ref < 1 then return end
+local dz = fz
+if depth_ref + dz < 1 then dz = 1 - depth_ref end
+local kr = (depth_ref + dz) / depth_ref
+
+local nx = px * kr
+local ny = py * kr
+local nz = pz + dz
+
+-- 今のカメラの向き
+local fx, fy, fzv = cam.tx - cam.x, cam.ty - cam.y, cam.tz - cam.z
+local len = math.sqrt(fx * fx + fy * fy + fzv * fzv)
+if len < 1e-6 then return end
+fx, fy, fzv = fx / len, fy / len, fzv / len
+
+local depth0 = (px - cam.x) * fx + (py - cam.y) * fy + (pz - cam.z) * fzv
+local depth1 = (nx - cam.x) * fx + (ny - cam.y) * fy + (nz - cam.z) * fzv
+if depth0 < 1 or depth1 < 1 then return end
+local k = depth1 / depth0
+
+obj.ox = obj.ox + (nx - px)
+obj.oy = obj.oy + (ny - py)
+obj.oz = obj.oz + dz
+obj.sx = obj.sx * k
+obj.sy = obj.sy * k

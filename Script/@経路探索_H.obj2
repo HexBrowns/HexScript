@@ -1,0 +1,309 @@
+--[[
+HexBrowns Non-Commercial License 1.0
+
+Copyright (c) 2026 HexBrowns
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this
+software and associated documentation files (the "Software"), to use, copy, modify,
+merge, publish and distribute the Software, as long as the Software and modified
+versions of it are not commercialized.
+
+Commercializing means selling the Software or a modified version of it, or bundling
+it with a paid product or service.
+
+Using the Software to produce videos, images and other works is permitted, including
+works for which the user receives payment or revenue.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+経路探索_H v1.00 by HexBrowns
+
+  経路探索 : グリッド上で探索アルゴリズム（幅優先・ダイクストラ・A*・深さ優先・貪欲最良優先）が広がる様子を描く。
+             展開したセル（展開した順の色）・フロンティア・見つかった経路
+  迷路生成 : 迷路を掘る過程を描く（穴掘り法・Prim 法・Kruskal 法・二分木法）
+
+計算は Script/EffectUtils_GridSearch.lua。どのフレームも種とパラメータから決まる（前のフレームに頼らない）。
+検証器: AI/scripts/経路探索_H/verify_gridsearch.py
+
+※このファイルは名前が「@」で始まるので、コメントの中でも行頭に「@」を置かないこと
+  （セクションの区切りとして読まれる）。
+]]
+
+@経路探索
+--information:経路探索@経路探索_H v1.00.1 by HexBrowns
+--label:HexScript
+--object
+
+--select@algo:アルゴリズム=0,幅優先=0,ダイクストラ=1,A*=2,深さ優先=3,貪欲最良優先=4
+--select@nbr:近傍=0,自動=0,4近傍=1,8近傍=2
+--group:グリッド
+--track@gw:幅(セル),2,500,96,1
+--track@gh:高さ(セル),2,500,54,1
+--track@cell:セルの大きさ,1,200,20,1
+--track@line_w:格子線の太さ,0,20,1,0.1
+--group:障害物
+--select@obstacle:障害物の種類=0,ランダム=0,迷路=1,なし=2
+--track@density:密度,0,90,28,0.1
+--hide@density:obstacle~=0
+--track@clump:塊の大きさ,0,100,0,0.1
+--hide@clump:obstacle~=0
+--select@maze_algo:迷路の方式=0,穴掘り法=0,Prim法=1,Kruskal法=2,二分木法=3
+--hide@maze_algo:obstacle~=1
+--track@breach:壁を崩す割合,0,100,0,0.1
+--hide@breach:obstacle~=1
+--track@seed:シード,0,100000,0,1
+--group:重み
+--track@weight:重みの強さ,0,100,0,0.1
+--hide@weight:algo==0
+--hide@weight:algo>2
+--check@show_weight:重みを表示,1
+--hide@show_weight:algo==0
+--hide@show_weight:algo>2
+--group:始点と終点
+--track@sx:始点X,0,499,10,1
+--track@sy:始点Y,0,499,27,1
+--track@gx:終点X,0,499,85,1
+--track@gy:終点Y,0,499,27,1
+--group:進行
+--select@pmode:進め方=1,進行度=0,1フレームの展開数=1
+--track@progress:進行度,0,100,100,0.01
+--hide@progress:pmode~=0
+--track@rate:1フレームの展開数,1,5000,20,1
+--hide@rate:pmode~=1
+--track@reveal:経路の表示,0,100,100,0.01
+--check@trace:探索中の経路,0
+--track@path_w:経路の太さ,0,100,40,0.1
+--group:色
+--check@bg_on:背景を塗る,1
+--color@bg_col:背景色,nil
+-- 背景色の未指定は暗い紺灰（0x14181f）
+--color@wall_col:壁の色,nil
+-- 壁の色の未指定は灰色（0x5a6270）
+--color@old_col:展開の色(古),nil
+-- 展開の色(古)の未指定は青（0x1f4e8c）
+--color@new_col:展開の色(新),nil
+-- 展開の色(新)の未指定は水色（0x56c2e6）
+--color@front_col:フロンティアの色,nil
+-- フロンティアの色の未指定は黄（0xf2c14e）
+--color@path_col:経路の色,nil
+-- 経路の色の未指定は赤桃色（0xff4f6d）
+--color@end_col:始点・終点の色,nil
+-- 始点・終点の色の未指定は白（0xffffff）
+--color@line_col:格子線の色,nil
+-- 格子線の色の未指定は黒に近い紺（0x0b0d12）
+--group
+
+local GS = require("EffectUtils_GridSearch")
+local ffi = require("ffi")
+local floor, max, min = math.floor, math.max, math.min
+
+local algo_n = floor(algo)
+local weighted = (algo_n == GS.DIJKSTRA or algo_n == GS.ASTAR)
+-- 近傍の「自動」: 重みを見る 2 つ（ダイクストラ・A*）は 8 近傍（斜めは √2）、ほかは 4 近傍
+local eight = (nbr == 2) or (nbr == 0 and weighted)
+local p = {
+  gw = floor(gw), gh = floor(gh), obstacle = floor(obstacle),
+  density = density / 100, clump = clump / 100, maze_algo = floor(maze_algo), breach = breach / 100,
+  seed = floor(seed), weight = weighted and weight / 100 or 0,
+  sx = floor(sx), sy = floor(sy), gx = floor(gx), gy = floor(gy),
+}
+local R = GS.get_search(p, algo_n, eight)
+local G = R.grid
+local GW, GH, N = R.gw, R.gh, R.N
+local c_px = GS.fit_cell(GW, GH, cell, obj.getinfo("image_max"))
+
+-- 何個目の展開まで見せるか
+local n
+if pmode == 1 then
+  n = floor(obj.frame * floor(rate))
+else
+  n = floor(progress / 100 * R.E + 0.5)
+end
+n = max(0, min(n, R.E))
+local done = (n >= R.E)
+
+-- 展開の色: 古い（先に展開した）→ 新しい、を 256 段の表にする
+local o_r, o_g, o_b = GS.rgb(old_col or 0x1f4e8c)
+local w_r, w_g, w_b = GS.rgb(new_col or 0x56c2e6)
+local LR, LG, LB = {}, {}, {}
+for i = 0, 255 do
+  local t = i / 255
+  LR[i] = floor(o_r + (w_r - o_r) * t + 0.5)
+  LG[i] = floor(o_g + (w_g - o_g) * t + 0.5)
+  LB[i] = floor(o_b + (w_b - o_b) * t + 0.5)
+end
+local b_r, b_g, b_b = GS.rgb(bg_col or 0x14181f)
+local k_r, k_g, k_b = GS.rgb(wall_col or 0x5a6270)
+local f_r, f_g, f_b = GS.rgb(front_col or 0xf2c14e)
+local bg_a = (bg_on == 1) and 255 or 0
+local shade = weighted and show_weight == 1 and G.cost ~= nil
+
+local function fill(px)
+  local wall, close_t, push_t, cost = G.wall, R.close_t, R.push_t, G.cost
+  local span = max(1, n - 1)
+  for c = 0, N - 1 do
+    local o = c * 4
+    if wall[c] ~= 0 then
+      px[o], px[o + 1], px[o + 2], px[o + 3] = k_r, k_g, k_b, 255
+    else
+      local ct = close_t[c]
+      if ct <= n then
+        local i = floor((ct - 1) / span * 255 + 0.5)
+        px[o], px[o + 1], px[o + 2], px[o + 3] = LR[i], LG[i], LB[i], 255
+      elseif push_t[c] <= n then
+        px[o], px[o + 1], px[o + 2], px[o + 3] = f_r, f_g, f_b, 255
+      elseif bg_a > 0 then
+        if shade then
+          -- 重いセルほど壁の色へ寄せる（最大で半分）
+          local t = (cost[c] - 1) / 9 * 0.5
+          px[o] = floor(b_r + (k_r - b_r) * t + 0.5)
+          px[o + 1] = floor(b_g + (k_g - b_g) * t + 0.5)
+          px[o + 2] = floor(b_b + (k_b - b_b) * t + 0.5)
+        else
+          px[o], px[o + 1], px[o + 2] = b_r, b_g, b_b
+        end
+        px[o + 3] = 255
+      end
+    end
+  end
+end
+
+local quads = {}
+local W, H = GW * c_px, GH * c_px
+local function cx(c) return (c % GW + 0.5) * c_px - W / 2 end
+local function cy(c) return (floor(c / GW) + 0.5) * c_px - H / 2 end
+local l_r, l_g, l_b = GS.rgb(line_col or 0x0b0d12)
+GS.add_grid_lines(quads, GW, GH, c_px, line_w, l_r / 255, l_g / 255, l_b / 255)
+
+-- 経路: 探索が終わって見つかっていれば最終の経路、探索中で「探索中の経路」なら最後に展開したセルまで
+local path, frac = nil, 1
+if done and R.found then
+  path, frac = R.path, reveal / 100
+elseif trace == 1 and n > 0 then
+  path = GS.trace(R, R.order[n - 1])
+end
+local pw = path_w / 100 * c_px
+if path ~= nil and #path >= 1 and pw > 0 and frac > 0 then
+  local p_r, p_g, p_b = GS.rgb(path_col or 0xff4f6d)
+  p_r, p_g, p_b = p_r / 255, p_g / 255, p_b / 255
+  local segs = (#path - 1) * frac
+  local full = floor(segs)
+  for i = 1, full + 1 do
+    local c = path[i]
+    GS.add_rect(quads, cx(c) - pw / 2, cy(c) - pw / 2, cx(c) + pw / 2, cy(c) + pw / 2, p_r, p_g, p_b)
+  end
+  for i = 1, full do
+    GS.add_segment(quads, cx(path[i]), cy(path[i]), cx(path[i + 1]), cy(path[i + 1]), pw, p_r, p_g, p_b)
+  end
+  local part = segs - full
+  if part > 0 and full + 2 <= #path then
+    local a, b = path[full + 1], path[full + 2]
+    local ex, ey = cx(a) + (cx(b) - cx(a)) * part, cy(a) + (cy(b) - cy(a)) * part
+    GS.add_segment(quads, cx(a), cy(a), ex, ey, pw, p_r, p_g, p_b)
+    GS.add_rect(quads, ex - pw / 2, ey - pw / 2, ex + pw / 2, ey + pw / 2, p_r, p_g, p_b)
+  end
+end
+
+-- 始点と終点（セルより一回り小さい四角）
+local e_r, e_g, e_b = GS.rgb(end_col or 0xffffff)
+local m = c_px * 0.36
+for _, c in ipairs({ R.s, R.g }) do
+  GS.add_rect(quads, cx(c) - m, cy(c) - m, cx(c) + m, cy(c) + m, e_r / 255, e_g / 255, e_b / 255)
+end
+
+GS.present(obj, GW, GH, c_px, fill, quads)
+
+@迷路生成
+--information:迷路生成@経路探索_H v1.00.1 by HexBrowns
+--label:HexScript
+--object
+
+--select@maze_algo:方式=0,穴掘り法=0,Prim法=1,Kruskal法=2,二分木法=3
+--group:グリッド
+--track@gw:幅(セル),3,500,95,1
+--track@gh:高さ(セル),3,500,53,1
+--track@cell:セルの大きさ,1,200,20,1
+--track@line_w:格子線の太さ,0,20,0,0.1
+--track@seed:シード,0,100000,0,1
+--group:進行
+--select@pmode:進め方=1,進行度=0,1フレームの手数=1
+--track@progress:進行度,0,100,100,0.01
+--hide@progress:pmode~=0
+--track@rate:1フレームの手数,1,5000,20,1
+--hide@rate:pmode~=1
+--group:色
+--color@wall_col:壁の色,nil
+-- 壁の色の未指定は暗い紺灰（0x14181f）
+--color@old_col:通路の色(古),nil
+-- 通路の色(古)の未指定は青（0x2b5f9e）
+--color@new_col:通路の色(新),nil
+-- 通路の色(新)の未指定は淡い青白（0xd8e6f2）
+--color@act_col:スタック・候補の色,nil
+-- スタック・候補の色の未指定は黄（0xf2c14e）
+--color@head_col:先端の色,nil
+-- 先端の色の未指定は赤桃色（0xff4f6d）
+--color@line_col:格子線の色,nil
+-- 格子線の色の未指定は黒に近い紺（0x0b0d12）
+--group
+
+local GS = require("EffectUtils_GridSearch")
+local floor, max, min = math.floor, math.max, math.min
+
+-- 幅・高さは壁を含むセル数。部屋は奇数の座標に並ぶので、偶数なら右と下の 1 列は使わない
+local mw, mh = floor((floor(gw) - 1) / 2), floor((floor(gh) - 1) / 2)
+local Z = GS.get_maze(mw, mh, floor(maze_algo), floor(seed))
+local GW, GH = Z.gw, Z.gh
+local N = GW * GH
+local c_px = GS.fit_cell(GW, GH, cell, obj.getinfo("image_max"))
+
+local n
+if pmode == 1 then
+  n = floor(obj.frame * floor(rate))
+else
+  n = floor(progress / 100 * Z.steps + 0.5)
+end
+n = max(0, min(n, Z.steps))
+local head = (n >= 1 and n < Z.steps) and Z.head[n] or -1
+
+local o_r, o_g, o_b = GS.rgb(old_col or 0x2b5f9e)
+local w_r, w_g, w_b = GS.rgb(new_col or 0xd8e6f2)
+local LR, LG, LB = {}, {}, {}
+for i = 0, 255 do
+  local t = i / 255
+  LR[i] = floor(o_r + (w_r - o_r) * t + 0.5)
+  LG[i] = floor(o_g + (w_g - o_g) * t + 0.5)
+  LB[i] = floor(o_b + (w_b - o_b) * t + 0.5)
+end
+local k_r, k_g, k_b = GS.rgb(wall_col or 0x14181f)
+local a_r, a_g, a_b = GS.rgb(act_col or 0xf2c14e)
+local h_r, h_g, h_b = GS.rgb(head_col or 0xff4f6d)
+
+local function fill(px)
+  local open_t, act_s, act_e = Z.open_t, Z.act_s, Z.act_e
+  local span = max(1, n)
+  for c = 0, N - 1 do
+    local o = c * 4
+    local ot = open_t[c]
+    if c == head then
+      px[o], px[o + 1], px[o + 2] = h_r, h_g, h_b
+    elseif act_s[c] <= n and n < act_e[c] then
+      px[o], px[o + 1], px[o + 2] = a_r, a_g, a_b
+    elseif ot >= 0 and ot <= n then
+      local i = floor(ot / span * 255 + 0.5)
+      px[o], px[o + 1], px[o + 2] = LR[i], LG[i], LB[i]
+    else
+      px[o], px[o + 1], px[o + 2] = k_r, k_g, k_b
+    end
+    px[o + 3] = 255
+  end
+end
+
+local quads = {}
+local l_r, l_g, l_b = GS.rgb(line_col or 0x0b0d12)
+GS.add_grid_lines(quads, GW, GH, c_px, line_w, l_r / 255, l_g / 255, l_b / 255)
+GS.present(obj, GW, GH, c_px, fill, quads)

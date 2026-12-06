@@ -1,4 +1,4 @@
---information:装飾パーティクル_H v1.10.1 by HexBrowns
+--information:装飾パーティクル_H v1.10.2 by HexBrowns
 --label:HexScript
 --track@co:個数,1,100,16,1
 --track@ti_sh:表示時間[f],1,2000,60,1
@@ -9,7 +9,7 @@
 --track@io_curve:登退場カーブ,0,1,0,0.001
 
 --select@bl:合成モード=0,通常=0,加算=1,減算=2,乗算=3,スクリーン=4,オーバーレイ=5,比較(明)=6,比較(暗)=7,輝度=8,色差=9,陰影=10,明暗=11,差分=12
---color@col:色,0xffff00
+--color@col:色,0xffffff
 
 --check@isfig:図形／画像,1
 --figure@fig:図形,円

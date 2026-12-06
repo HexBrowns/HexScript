@@ -1,5 +1,5 @@
 @描画
---information:描画@図形グラデーション_H v2.13.0 by HexBrowns
+--information:描画@図形グラデーション_H v2.13.1 by HexBrowns
 --label:HexScript
 --filter
 
@@ -115,9 +115,11 @@
 --group
 
 --[[
-図形グラデーション_H v2.13.0 描画
+図形グラデーション_H v2.13.1 描画
 
-  v2.13.0: 多色グラデーション_H の形状を取り込んだ（多色を図形へ一本化するため）。種類の末尾に 凸形・角丸矩形・円形ループ・矩形ループ・
+  v2.13.1: パレットID の照合に obj.originframe を使うようにした（描画 をグループ制御に入れ、配下のオブジェクトがグループ制御より
+  後から始まるときに、パレットが使われず 描画 の色になっていた）。絵と設定項目は v2.13.0 と同じ。
+  v2.13.0:多色グラデーション_H の形状を取り込んだ（多色を図形へ一本化するため）。種類の末尾に 凸形・角丸矩形・円形ループ・矩形ループ・
   凸形ループ・角丸矩形ループ の 6 つを足し、位置の グループの末尾に 角の丸み(%) を足した（角丸矩形の 2 つのときだけ出る）。
   角度・各色の透明度・中間色の位置のトラックの刻みを 0.1 から 0.01 にした（多色と同じ刻み）。
   既存の項目名・選択肢のラベル・並び・既定値は変えていない。種類 0〜4 の定数の先頭 184 個と描く経路は v2.12.0 と同じ（足した定数 1 個だけが増える）。
@@ -928,12 +930,24 @@ if use_stops == 1 or use_stops == true then
   end
 end
 
+-- 正本: この関数（色設定 セクションに写しがある。変えるときは両方を直す）
+-- シーン基準のフレーム番号（v2.13.1）。描いているフレームを obj.originframe（本体 2.1.10）で取る。
+-- getvalue("frame_s") + obj.frame は、グループ制御に追加した効果では obj.frame がグループ制御の基準になり、配下の開始の遅れの分だけずれる。
+-- originframe が無い本体（2.1.9 以前）は従来の式にする。このスクリプトは --require を持たず、備えが無いと書く側も読む側も nil になって
+-- 古いパレットが残り続ける
+local function scene_frame()
+  if obj.originframe ~= nil then
+    return obj.originframe
+  end
+  return obj.getvalue("frame_s") + obj.frame
+end
+
 -- パレットID: 同じフレームで先に描かれた 色設定 の色を使う（フレームが違えば古い値なので使わない）
 local pid = num_item(palette_id, 0, 0, 100)
 if pid >= 1 then
   local store = SHAPE_GRADIENT_H_PALETTES
   local entry = store and store[pid]
-  if entry and entry.frame == obj.getvalue("frame_s") + obj.frame then
+  if entry and entry.frame == scene_frame() then
     stops = entry.stops
     from_array = entry.from_array == true
   end
@@ -1094,7 +1108,7 @@ obj.pixelshader("ps_sg_restore", "object", { "object", src_cache }, {}, "copy")
 obj.clearbuffer(src_cache, 1, 1)
 
 @色設定
---information:色設定@図形グラデーション_H v2.02.0 by HexBrowns
+--information:色設定@図形グラデーション_H v2.02.1 by HexBrowns
 --label:HexScript
 --filter
 
@@ -1151,9 +1165,11 @@ obj.clearbuffer(src_cache, 1, 1)
 --hide@alpha_b:use_stops==1
 
 --[[
-図形グラデーション_H v2.02.0 色設定
+図形グラデーション_H v2.02.1 色設定
 
-  v2.02.0: 色を配列で指定できるようにした（最大 16 色。描画 と同じ 4 項目）。配列から作ったパレットは、読む側の 描画 が配列の経路で塗る。
+  v2.02.1: パレットに添えるフレーム番号を obj.originframe にした（グループ制御に入れた 色設定 でも、描画 とフレームが合う）。
+  絵と設定項目は v2.02.0 と同じ。
+  v2.02.0:色を配列で指定できるようにした（最大 16 色。描画 と同じ 4 項目）。配列から作ったパレットは、読む側の 描画 が配列の経路で塗る。
   パレットID を変数項目にした（項目名は同じ。保存値は引き継がれる見込み・実機未確認。AviUtl2 の再起動が要る）。
 
   色の並び（パレット）を ID を付けて置いておく。画像は変えない。
@@ -1166,8 +1182,9 @@ obj.clearbuffer(src_cache, 1, 1)
 
   受け渡しは Lua のグローバル変数（SHAPE_GRADIENT_H_PALETTES）で、フレーム番号を添えて置く。
   描画側はフレーム番号が一致するときだけ使うので、色設定 が終わったフレームで古い色は残らない。
-  フレーム番号は obj.getvalue("frame_s") + obj.frame。グループ制御に追加した効果から見ると
-  この値が食い違う（.claude/rules/au2-lua-pitfalls.md）ので、色設定 はグループ制御に入れない。
+  フレーム番号は、描いているフレームの obj.originframe（本体 2.1.9 以前は obj.getvalue("frame_s") + obj.frame）。
+  originframe はグループ制御に追加した効果でも同じ値なので、色設定 と 描画 はグループ制御の中でも外でも合う
+  （2.1.9 以前はグループ制御の中でずれる。.claude/rules/au2-lua-pitfalls.md）。
 
   ※このコメント内で行頭に半角のアットマークを置かないこと（マルチセクションの偽登録を招く）。
 ]]
@@ -1269,6 +1286,14 @@ end
 
 local pid = num_item(palette_id, 1, 1, 100)
 
+-- 正本: 描画 セクションの scene_frame（変えるときは両方を直す）
+local function scene_frame()
+  if obj.originframe ~= nil then
+    return obj.originframe
+  end
+  return obj.getvalue("frame_s") + obj.frame
+end
+
 -- 色を配列で指定: ON で有効な色が 1 つ以上あるときだけ配列から作る。無ければ旧来の欄で作る
 local made = nil
 if use_stops == 1 or use_stops == true then
@@ -1277,7 +1302,7 @@ end
 
 SHAPE_GRADIENT_H_PALETTES = SHAPE_GRADIENT_H_PALETTES or {}
 SHAPE_GRADIENT_H_PALETTES[pid] = {
-  frame = obj.getvalue("frame_s") + obj.frame,
+  frame = scene_frame(),
   stops = made or build_stops(color_count, even,
     { color_a, color_m1, color_m2, color_m3, color_b },
     { alpha_a, alpha_m1, alpha_m2, alpha_m3, alpha_b },

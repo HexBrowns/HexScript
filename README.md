@@ -3,7 +3,7 @@
 AviUtl ExEdit2 向けに作ったスクリプト集です。設定ダイアログでは `HexScript` の下に並びます。
 
 - 開発環境: AviUtl ExEdit2 2.1.12
-- ライセンス: [MIT-0](LICENSE)
+- ライセンス: [MIT-0](LICENSE)。[非商用ライセンスのスクリプト](#非商用ライセンスのスクリプト)は [LICENSE_NONCOMMERCIAL](LICENSE_NONCOMMERCIAL) です
 - 使い方は [docs](docs/) の各ファイルにあります
 
 ## 導入
@@ -21,12 +21,20 @@ AviUtl ExEdit2 向けに作ったスクリプト集です。設定ダイアロ�
 | ---------------------------- | ---------------------------------------------------- |
 | `@Filters_H.anm2`            | `EffectUtils_Noise.lua` `EffectUtils_ColorGrade.lua` `EffectUtils_Budget.lua`。タイムディスプレイスメントを使うなら `TimeDisplace_H` のフォルダごと |
 | `プロシージャル模様_H.obj2`           | `EffectUtils_ColorGrade.lua` `EffectUtils_ColorSpace.lua` |
-| `@ローポリ化.anm2` `@ローポリ背景.obj2` | `EffectUtils_Lowpoly.lua` `EffectUtils_ColorSpace.lua` |
+| `@ローポリ化_H.anm2` `@ローポリ背景_H.obj2` | `EffectUtils_Lowpoly.lua` `EffectUtils_ColorSpace.lua` |
 | `@拡張パーティクル_H.anm2`           | `Particle_H.lua` `EffectUtils_ColorSpace.lua`          |
 | `カラフルランダム配置_H.obj2` `カラフルパーティクル_H.obj2` | 色空間を HSV / Oklch にするなら `EffectUtils_ColorSpace.lua` |
 | `@キーイング_H.anm2`             | 同型塗りつぶしを使うなら `SameShapeFill_H` のフォルダごと。色差領域塗りつぶしを使うなら σ軸さんの Region_S（HexScript には入っていない） |
 | `@ShapeDistort_H.anm2`       | パペットを使うなら `Puppet_H` のフォルダごと |
-| `@キーイング_H.anm2` `@2Dライティング_H.anm2` `ビーム化_H.anm2` `光束_H.anm2` `ベクトルブラー_H.anm2` `押し出し_H.anm2` `ボールアクション_H.anm2` `コンテンツに応じた塗りつぶし_H.anm2` | `EffectUtils_Budget.lua`（cache と tempbuffer の枠の見積もり） |
+| `@キーイング_H.anm2` `@2Dライティング_H.anm2` `ビーム化_H.anm2` `光束_H.anm2` `ベクトルブラー_H.anm2` `押し出し_H.anm2` `ボールアクション_H.anm2` `コンテンツに応じた塗りつぶし_H.anm2` `@データ化_H.anm2` `@フレーム_H.anm2` | `EffectUtils_Budget.lua`（cache と tempbuffer の枠の見積もり） |
+| `@距離場_H.anm2`              | `EffectUtils_DistanceField.lua` `EffectUtils_Budget.lua` |
+| `@画風変換_H.anm2`             | `EffectUtils_Budget.lua`。装飾モザイクを使うなら `DecorativeMosaic_H` のフォルダごと |
+| `@結晶とにじみ_H.anm2`          | `CrystalInk_H` のフォルダごと |
+| `@文字列変化_H.obj2`            | `EffectUtils_MojiHenka.lua` `EffectUtils_Mojibake.lua` |
+| `@経路探索_H.obj2`             | `EffectUtils_GridSearch.lua` |
+| `@配色_H.anm2` `配色見本_H.obj2` | `EffectUtils_ColorSpace.lua` |
+| `正多面体_H.obj2`              | `Particle_H.lua` `EffectUtils_ColorSpace.lua` |
+| `吹き出し_H.obj2`              | プリセットを使うなら `Preset` の `吹き出し_H.*.preset` |
 
 ## 収録スクリプト
 
@@ -37,7 +45,7 @@ AviUtl ExEdit2 向けに作ったスクリプト集です。設定ダイアロ�
 | <img src="images/HexBrowns.ColorSpaceBlend_H_thumbnail.png" width="160"> | `色空間合成_H.anm2` | 下の絵と合成する。色相・カラー・彩度・輝度を Oklch / LCh で（明るさの並びが崩れない）、通常・加算・スクリーン・乗算・比較(明・暗)をリニア（光の強さ）で。extra_blend_mode.anm2（sevenc-nanashi、MIT）のフォーク | [docs](docs/色空間合成_H.md) |
 | <img src="images/HexBrowns.ColorAndTone_H_thumbnail.png" width="160"> | `@色と階調_H.anm2` | 色と階調の処理 4 種（ディザ＝減色の格子模様・誤差拡散、版ずれ網点＝CMYK 4 版の網点と版ずれ、白飛び＝露出を上げてトーンマッピングで戻す、彩度圧縮＝鮮やかすぎる色だけを開始から上限へなめらかに抑える） | [docs](docs/色と階調_H.md) |
 | <img src="images/HexBrowns.Filters_H_thumbnail.png" width="160">      | `@Filters_H.anm2`  | フィルム調の加工 29 種（グリッチ、グレイン、ハレーション、ライトリーク、ビネット、アナモルフィックフレア、リキッドディストーション、シマー、フォグヘイズ、フィルムバーン、カラーグレード、リフト・ガンマ・ゲイン、バレル歪み、ノイズオーバーレイ、バイブランス、HSL選択補正、LUT適用、色調転写、局所トーン補正、ローカルラプラシアン、暗所視、ホログラム箔、多面体ガラス、レンズの汚れ、古いフィルム、自動レベル補正、美肌、タイムディスプレイスメント＝場所ごとに何フレーム前の絵を出すかを変える、色ノイズ） | [docs](docs/Filtersフィルタ使用ガイド.md) |
-| <img src="images/HexBrowns.OpticalBokeh_thumbnail.png" width="160">   | `@光学系ボケ.anm2`      | レンズで撮ったようなボケ 6 種（玉ボケ、レンズぼかし、チルトシフト、球面収差ボケ、マップぼかし＝深度マップなどの明るさで場所ごとにぼかしの量を変える、小数ぼかし＝Basic_S の小数ぼかしを速くしたもの）                                                                                                                                          | [docs](docs/光学系ボケ.md)            |
+| <img src="images/HexBrowns.OpticalBokeh_thumbnail.png" width="160">   | `@光学系ボケ_H.anm2`      | レンズで撮ったようなボケ 6 種（玉ボケ、レンズぼかし、チルトシフト、球面収差ボケ、マップぼかし＝深度マップなどの明るさで場所ごとにぼかしの量を変える、小数ぼかし＝Basic_S の小数ぼかしを速くしたもの）                                                                                                                                          | [docs](docs/光学系ボケ_H.md)            |
 | <img src="images/HexBrowns.Keying_H_thumbnail.png" width="160">       | `@キーイング_H.anm2`    | 背景を抜いた素材の仕上げ 7 種（マット調整、スピル除去、トラックマット、動体抽出＝前のフレームとの差で動いた所だけ残す / 同型塗りつぶし＝同じ形の領域を全部見つけて塗る / 光の回り込み＝背景の光を縁へにじませてなじませる / 色差領域塗りつぶし＝Region_S の色領域塗りつぶしに色差を足したフォーク）                                                                                                                       | [docs](docs/キーイング_H.md)          |
 | <img src="images/HexBrowns.Lighting2D_H_thumbnail.gif" width="160">   | `@2Dライティング_H.anm2` | 平たい素材に立体の光と陰を足す 3 種（大域照明＝明るい所を光源にして、物で遮りながら光を広げ影を落とす / 環境遮蔽＝くぼみ・溝・接触部に陰を落とす / 光の帯＝表面をなめる光沢の帯）                                                                                                        | [docs](docs/2Dライティング_H.md)       |
 | <img src="images/HexBrowns.RangeWarning_H_thumbnail.png" width="160"> | `レンジ警告_H.anm2`     | 白飛び・黒潰れ・色域外の画素をゼブラで示す検査用の効果                                                                                                                                                         | [docs](docs/レンジ警告_H.md)          |
@@ -47,8 +55,8 @@ AviUtl ExEdit2 向けに作ったスクリプト集です。設定ダイアロ�
 | 見本                                                                    | ファイル                         | 内容                                    | 説明書                            |
 | --------------------------------------------------------------------- | ---------------------------- | ------------------------------------- | ------------------------------ |
 | <img src="images/HexBrowns.ShapeDistort_H_thumbnail.png" width="160"> | `@ShapeDistort_H.anm2`       | 画像をゆがませる 6 種（回転、放射、方向、ジグザグ、無限ズーム＝入れ子の自分へ終わりなく寄り続ける / パペット＝ピンを動かして絵を曲げる）           | [docs](docs/ShapeDistort_H.md) |
-| <img src="images/HexBrowns.Lowpoly_thumbnail.png" width="160">        | `@ローポリ化.anm2` `@ローポリ背景.obj2` | オブジェクトのローポリ化と、ローポリの背景                 | [docs](docs/ローポリ.md)           |
-| <img src="images/HexBrowns.VerticalText_thumbnail.png" width="160">   | `テキスト縦書き化.anm2`              | 横書きのテキストを、文字ごとのオブジェクトのまま縦書きに並べる       | [docs](docs/テキスト縦書き化.md)       |
+| <img src="images/HexBrowns.Lowpoly_thumbnail.png" width="160">        | `@ローポリ化_H.anm2` `@ローポリ背景_H.obj2` | オブジェクトのローポリ化と、ローポリの背景                 | [docs](docs/ローポリ.md)           |
+| <img src="images/HexBrowns.VerticalText_thumbnail.png" width="160">   | `テキスト縦書き化_H.anm2`              | 横書きのテキストを、文字ごとのオブジェクトのまま縦書きに並べる       | [docs](docs/テキスト縦書き化_H.md)       |
 | <img src="images/HexBrowns.AutoFitText_H_thumbnail.png" width="160">  | `枠内自動フィット_H.obj2`            | 指定した枠に収まる最大のフォントサイズで文字を出す。自動改行・禁則処理つき | [docs](docs/枠内自動フィット_H.md)     |
 
 ### 光・粒・模様
@@ -95,13 +103,53 @@ YMM4のプラグインの説明を元にAviUtl2向けに作ったものです（
 | 見本                                                                      | ファイル                     | 内容                                      | 説明書                              |
 | ----------------------------------------------------------------------- | ------------------------ | --------------------------------------- | -------------------------------- |
 | <img src="images/HexBrowns.HandheldCamera_H_thumbnail.gif" width="160"> | `手持ちカメラ_H.cam2`          | 手持ち撮影のような揺れ                             | [docs](docs/手持ちカメラ_H.md)         |
-| <img src="images/HexBrowns.SceneTransitions_thumbnail.gif" width="160"> | `@SceneTransitions.scn2` | シーンチェンジ 4 種（スマッシュカット、ズームトランジション、パララックス、ロゴトランジション） | [docs](docs/SceneTransitions.md) |
+| <img src="images/HexBrowns.SceneTransitions_thumbnail.gif" width="160"> | `@SceneTransitions_H.scn2` | シーンチェンジ 4 種（スマッシュカット、ズームトランジション、パララックス、ロゴトランジション） | [docs](docs/SceneTransitions_H.md) |
 
 ### 制作補助
 
 | 見本 | ファイル | 内容 | 説明書 |
 |---|---|---|---|
 | <img src="images/HexBrowns.TestPattern_H_thumbnail.png" width="160"> | `検証パターン_H.obj2` | 階調・色相・肌色などのテストパターン 10 種 | [docs](docs/検証パターン_H.md) |
+
+### 非商用ライセンスのスクリプト
+
+次のスクリプトは、[LICENSE_NONCOMMERCIAL](LICENSE_NONCOMMERCIAL) に従います。
+改造と再配布は自由です。
+スクリプトや改造版の販売と、有償の製品やサービスへの同梱はできません。
+作った動画は、収益化や仕事にも使えます。
+`DecorativeMosaic_H/decorative_mosaic.mod2` と `CrystalInk_H/crystal_ink.mod2` も同じです。
+共有モジュール `EffectUtils_DistanceField.lua`・`EffectUtils_GridSearch.lua`・`EffectUtils_Mojibake.lua`・`EffectUtils_MojiHenka.lua` も同じです。
+`Preset` の `吹き出し_H.*.preset` も同じです。
+
+| ファイル | 内容 | 説明書 |
+|---|---|---|
+| `@アルゴリズム移動_H.tra2` | 数値計算や制御の手順で動きを作る移動方法 | [docs](docs/アルゴリズム移動_H.md) |
+| `@データ化_H.anm2` | 画像を、データとして処理したような見た目にする | [docs](docs/データ化_H.md) |
+| `@フレーム_H.anm2` | 数フレームだけ絵を変えるインパクトフレームとスメアフレーム | [docs](docs/フレーム_H.md) |
+| `@動きの補助_H.anm2` | 進む向きに合わせてオブジェクトを回す | [docs](docs/動きの補助_H.md) |
+| `@図形モーション_H.anm2` | 図形や画像に動きを付ける | [docs](docs/図形モーション_H.md) |
+| `@強調語_H.anm2` | テキストの中の 1 語だけを強調する | [docs](docs/強調語_H.md) |
+| `@文字列変化_H.obj2` | 文字列を 1 文字ずつ変化させる | [docs](docs/文字列変化_H.md) |
+| `@画風変換_H.anm2` | 画像を別の画風に描き直す | [docs](docs/画風変換_H.md) |
+| `@経路探索_H.obj2` | 経路探索と迷路生成の様子を描く | [docs](docs/経路探索_H.md) |
+| `@結晶とにじみ_H.anm2` | 形を元に、結晶、にじみ、苔、錆、ひびを育てる | [docs](docs/結晶とにじみ_H.md) |
+| `@走査開示_H.anm2` | 画像をセルに分け、決まった順番で現す | [docs](docs/走査開示_H.md) |
+| `@距離場_H.anm2` | 輪郭からの距離を使う効果 | [docs](docs/距離場_H.md) |
+| `@配色_H.anm2` | 画像の色を配色の型に寄せる | [docs](docs/配色_H.md) |
+| `配色見本_H.obj2` | 配色の型の色を見本として描く | [docs](docs/配色見本_H.md) |
+| `カウントアップ_H.obj2` | 数字が開始値から終了値へ変わるテキスト | [docs](docs/カウントアップ_H.md) |
+| `グループ遅延_H.anm2` | グループ制御の動きを、下のオブジェクトが順に遅れて追う | [docs](docs/グループ遅延_H.md) |
+| `ノード_H.anm2` | 効果や合成のつながりを文章で書く | [docs](docs/ノード_H.md) |
+| `マグロ式回転_H.anm2` | 動画の一部を往復させ、回り続けるように見せる | [docs](docs/マグロ式回転_H.md) |
+| `ランダムスター_H.obj2` | ふぞろいな棘の星の光を描く | [docs](docs/ランダムスター_H.md) |
+| `ローリングシャッター_H.anm2` | ローリングシャッターのカメラのように歪ませる | [docs](docs/ローリングシャッター_H.md) |
+| `個別端揃え_H.anm2` | 個別オブジェクトのテキストの行の端をそろえる | [docs](docs/個別端揃え_H.md) |
+| `吹き出し_H.obj2` | 漫画風の吹き出しを作る | [docs](docs/吹き出し_H.md) |
+| `基準揃え_H.anm2` | 複数のオブジェクトを基準のオブジェクトにそろえる | [docs](docs/基準揃え_H.md) |
+| `正多面体_H.obj2` | 5 種の正多面体を描く | [docs](docs/正多面体_H.md) |
+| `等倍パララックス_H.anm2` | 見た目の大きさを保ったまま視差を付ける | [docs](docs/等倍パララックス_H.md) |
+| `複数波紋_H.anm2` | 場所と時刻をずらした複数の波紋 | [docs](docs/複数波紋_H.md) |
+| `随伴_H.anm2` | オブジェクトの周りを回る複製を作る | [docs](docs/随伴_H.md) |
 
 ### 改造（元作品の作者またはライセンスが不明）
 
@@ -118,8 +166,8 @@ YMM4のプラグインの説明を元にAviUtl2向けに作ったものです（
 | `円形変位_H.anm2` | 今の位置を中心とした円の上へ動かす | [docs](docs/円形変位_H.md) |
 | `ランダム2_H.anm2` | 位置・回転・拡大率・透明度をオブジェクトごとにずらす | [docs](docs/ランダム2_H.md) |
 | `偽被写界深度_H.anm2` | カメラからの距離に応じてぼかす | [docs](docs/偽被写界深度_H.md) |
-| `円形配置プラス.anm2` | 円（楕円）の周に並べる | [docs](docs/円形配置プラス.md) |
-| `sin揺れ_HB.anm2` | 帯ごとにずらした正弦波で揺らす | [docs](docs/sin揺れ_HB.md) |
+| `円形配置プラス_H.anm2` | 円（楕円）の周に並べる | [docs](docs/円形配置プラス_H.md) |
+| `sin揺れ_H.anm2` | 帯ごとにずらした正弦波で揺らす | [docs](docs/sin揺れ_H.md) |
 | `@図形グラデーション_H.anm2` | 形はそのままに、中身をグラデーションで塗り替える | [docs](docs/図形グラデーション_H.md) |
 | `レベル補正_H.anm2` | 黒点・白点・中間調と出力の範囲で明るさを整える | [docs](docs/レベル補正_H.md) |
 | `個別遅延_H.anm2` | テキストの文字などの個別オブジェクトを 1 つずつ遅らせて動かす。遅れにベジェで緩急を付けられ（配り方）、最後の中間点で止まったものから消せる | [docs](docs/個別遅延_H.md) |

@@ -1,0 +1,936 @@
+-- HexBrowns Non-Commercial License 1.0
+--
+-- Copyright (c) 2026 HexBrowns
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy of this
+-- software and associated documentation files (the "Software"), to use, copy, modify,
+-- merge, publish and distribute the Software, as long as the Software and modified
+-- versions of it are not commercialized.
+--
+-- Commercializing means selling the Software or a modified version of it, or bundling
+-- it with a paid product or service.
+--
+-- Using the Software to produce videos, images and other works is permitted, including
+-- works for which the user receives payment or revenue.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+-- INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+-- PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+-- HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-- OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+-- SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--information:ノード_H v0.2.0 by HexBrowns
+--label:HexScript
+--filter
+--group:つなぎ方
+--text@graph:グラフ,# 縁取りとぼかしを別々に掛けて、スクリーンで重ねる\nedge = fx(in, "縁取り", "サイズ", 8, "縁色", "ffffff")\nsoft = fx(in, "ぼかし", "範囲", 20 + $1)\nout = mix(edge, soft, mode=screen, amount=0.8)
+--select@engine:実行方式=1,ノードごと=0,まとめる=1
+--group:入力
+--track@p1:入力1,-10000,10000,0,0.01
+--track@p2:入力2,-10000,10000,0,0.01
+--track@p3:入力3,-10000,10000,0,0.01
+--track@p4:入力4,-10000,10000,0,0.01
+--track@p5:入力5,-10000,10000,0,0.01
+--track@p6:入力6,-10000,10000,0,0.01
+--track@p7:入力7,-10000,10000,0,0.01
+--track@p8:入力8,-10000,10000,0,0.01
+--group:確認,false
+--string@view:表示するノード,
+--check@timelog:処理の内訳をログに出す,0
+--group
+
+--[[pixelshader@ps_node_vm:
+// 画素ごとの仮想機械。命令列（code）を上から順に解釈し、最後の命令の結果を返す。
+// 画像はすべて乗算済みα。命令の画像はキャンバスの中央に置き（左上 = floor((キャンバス - 大きさ) / 2)）、外は透明にする。
+cbuffer NodeVM : register(b0) {
+    float4 hdr;        // x 命令の数 / y 入力画像の数 / zw キャンバスの幅と高さ
+    float4 rects[4];   // 入力画像ごと: xy キャンバスの中での左上 / zw 幅と高さ
+    float4 code[256];  // 命令 64 個 × 4。c0 = (種類, 書き先, a, b) / c1 = (マスク, 幅, 高さ, p0) / c2 = p1〜p4 / c3 = p5〜p8
+};
+Texture2D tex0 : register(t0);
+Texture2D tex1 : register(t1);
+Texture2D tex2 : register(t2);
+Texture2D tex3 : register(t3);
+
+static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
+
+float4 fetch(Texture2D t, float2 p, float4 rc) {
+    float2 q = floor(p - rc.xy);
+    float4 c = float4(0.0, 0.0, 0.0, 0.0);
+    if (q.x >= 0.0 && q.y >= 0.0 && q.x < rc.z && q.y < rc.w) {
+        c = t.Load(int3(int(q.x), int(q.y), 0));
+    }
+    return c;
+}
+
+float4 reg_get(float i, float4 r0, float4 r1, float4 r2, float4 r3, float4 r4, float4 r5, float4 r6, float4 r7) {
+    float4 v = r0;
+    v = (abs(i - 1.0) < 0.5) ? r1 : v;
+    v = (abs(i - 2.0) < 0.5) ? r2 : v;
+    v = (abs(i - 3.0) < 0.5) ? r3 : v;
+    v = (abs(i - 4.0) < 0.5) ? r4 : v;
+    v = (abs(i - 5.0) < 0.5) ? r5 : v;
+    v = (abs(i - 6.0) < 0.5) ? r6 : v;
+    v = (abs(i - 7.0) < 0.5) ? r7 : v;
+    return v;
+}
+
+// 0xRRGGBB を float 1 つで受け取る（2^24 未満の整数は float で正確）。
+// 0.5 を足して丸めない: 0xffffff + 0.5 は float で 16777216 になり、白が赤（256/255, 0, 0）に化ける
+float3 unpack_rgb(float v) {
+    float c = clamp(floor(v), 0.0, 16777215.0);
+    float r = floor(c / 65536.0);
+    float g = floor((c - r * 65536.0) / 256.0);
+    float b = c - r * 65536.0 - g * 256.0;
+    return float3(r, g, b) / 255.0;
+}
+
+float hash21(float2 p) {
+    float3 p3 = frac(float3(p.x, p.y, p.x) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+float vnoise(float2 x) {
+    float2 i = floor(x);
+    float2 f = frac(x);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + float2(1.0, 0.0));
+    float c = hash21(i + float2(0.0, 1.0));
+    float d = hash21(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+float fbm(float2 x, float oct) {
+    float sum = 0.0;
+    float amp = 0.5;
+    float norm = 0.0;
+    float2 y = x;
+    [loop] for (int k = 0; k < 6; k++) {
+        float on = (float(k) < oct) ? 1.0 : 0.0;
+        sum += vnoise(y) * amp * on;
+        norm += amp * on;
+        y = y * 2.0 + float2(17.3, 9.1);
+        amp *= 0.5;
+    }
+    return sum / max(norm, 0.000001);
+}
+
+float2 seed_offset(float s) {
+    return float2(frac(s * 0.1373), frac(s * 0.0731)) * 1000.0;
+}
+
+float3 hue_rotate(float3 c, float deg) {
+    float a = radians(deg);
+    float cs = cos(a);
+    float sn = sin(a);
+    float3 k = float3(0.57735027, 0.57735027, 0.57735027);
+    return c * cs + cross(k, c) * sn + k * dot(k, c) * (1.0 - cs);
+}
+
+float4 ps_node_vm(float4 pos : SV_Position) : SV_Target {
+    float2 p = pos.xy;
+    float2 canvas = hdr.zw;
+    float4 tv0 = float4(0.0, 0.0, 0.0, 0.0);
+    float4 tv1 = float4(0.0, 0.0, 0.0, 0.0);
+    float4 tv2 = float4(0.0, 0.0, 0.0, 0.0);
+    float4 tv3 = float4(0.0, 0.0, 0.0, 0.0);
+    if (hdr.y > 0.5) tv0 = fetch(tex0, p, rects[0]);
+    if (hdr.y > 1.5) tv1 = fetch(tex1, p, rects[1]);
+    if (hdr.y > 2.5) tv2 = fetch(tex2, p, rects[2]);
+    if (hdr.y > 3.5) tv3 = fetch(tex3, p, rects[3]);
+
+    float4 r0 = float4(0.0, 0.0, 0.0, 0.0);
+    float4 r1 = r0;
+    float4 r2 = r0;
+    float4 r3 = r0;
+    float4 r4 = r0;
+    float4 r5 = r0;
+    float4 r6 = r0;
+    float4 r7 = r0;
+    float4 last = r0;
+    int n = (int)(hdr.x + 0.5);
+
+    [loop] for (int k = 0; k < 64; k++) {
+        if (k >= n) break;
+        float4 c0 = code[k * 4];
+        float4 c1 = code[k * 4 + 1];
+        float4 c2 = code[k * 4 + 2];
+        float4 c3 = code[k * 4 + 3];
+        float op = c0.x;
+        float2 size = c1.yz;
+        float2 off = floor((canvas - size) * 0.5);
+        float2 q = p - off - size * 0.5;
+        float inside = (p.x >= off.x && p.y >= off.y && p.x < off.x + size.x && p.y < off.y + size.y) ? 1.0 : 0.0;
+        float4 va = reg_get(c0.z, r0, r1, r2, r3, r4, r5, r6, r7);
+        float4 vb = reg_get(c0.w, r0, r1, r2, r3, r4, r5, r6, r7);
+        float4 v = va;
+
+        [branch] if (op < 1.5) {
+            // 1 LOAD: a = 入力画像の番号
+            v = tv0;
+            v = (abs(c0.z - 1.0) < 0.5) ? tv1 : v;
+            v = (abs(c0.z - 2.0) < 0.5) ? tv2 : v;
+            v = (abs(c0.z - 3.0) < 0.5) ? tv3 : v;
+        } else if (op < 2.5) {
+            // 2 MIX: a = 下, b = 上, マスク = レジスタか -1 / p0 割合, p1 合成モード
+            float m = 1.0;
+            if (c1.x > -0.5) {
+                float4 mk = reg_get(c1.x, r0, r1, r2, r3, r4, r5, r6, r7);
+                m = dot(mk.rgb, LUMA);
+            }
+            float4 top = vb * (saturate(c1.w) * saturate(m));
+            float ab = va.a;
+            float as_ = top.a;
+            float3 cb = va.rgb / max(ab, 0.000001);
+            float3 cs = top.rgb / max(as_, 0.000001);
+            float mode = c2.x;
+            float3 bl = cs;
+            bl = (abs(mode - 1.0) < 0.5) ? cb + cs : bl;
+            bl = (abs(mode - 2.0) < 0.5) ? cb * cs : bl;
+            bl = (abs(mode - 3.0) < 0.5) ? cb + cs - cb * cs : bl;
+            bl = (abs(mode - 4.0) < 0.5) ? lerp(2.0 * cb * cs, 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs), step(0.5, cb)) : bl;
+            bl = (abs(mode - 5.0) < 0.5) ? min(cb, cs) : bl;
+            bl = (abs(mode - 6.0) < 0.5) ? max(cb, cs) : bl;
+            bl = (abs(mode - 7.0) < 0.5) ? abs(cb - cs) : bl;
+            bl = (abs(mode - 8.0) < 0.5) ? max(cb - cs, float3(0.0, 0.0, 0.0)) : bl;
+            float3 rgb = as_ * (1.0 - ab) * cs + ab * (1.0 - as_) * cb + as_ * ab * bl;
+            v = float4(rgb, as_ + ab * (1.0 - as_));
+        } else if (op < 3.5) {
+            // 3 MATTE: a = 元, b = マスク / p0 反転
+            float m = saturate(dot(vb.rgb, LUMA));
+            m = (c1.w > 0.5) ? 1.0 - m : m;
+            v = va * m;
+        } else if (op < 4.5) {
+            // 4 MASK: a = 元 / p0 何で作るか, p1 下限, p2 上限, p3 キーの色, p4 反転
+            float a = va.a;
+            float3 s = va.rgb / max(a, 0.000001);
+            float by = c1.w;
+            float val = dot(s, LUMA) * a;
+            val = (abs(by - 1.0) < 0.5) ? a : val;
+            val = (abs(by - 2.0) < 0.5) ? (1.0 - length(s - unpack_rgb(c2.z)) / 1.7320508) * a : val;
+            val = (abs(by - 3.0) < 0.5) ? s.r * a : val;
+            val = (abs(by - 4.0) < 0.5) ? s.g * a : val;
+            val = (abs(by - 5.0) < 0.5) ? s.b * a : val;
+            val = saturate((val - c2.x) / max(c2.y - c2.x, 0.00001));
+            val = (c2.w > 0.5) ? 1.0 - val : val;
+            v = float4(val, val, val, 1.0);
+        } else if (op < 5.5) {
+            // 5 ADJUST: a = 元 / p0 明るさ, p1 コントラスト, p2 彩度, p3 色相, p4 ガンマ, p5 黒, p6 白
+            float a = va.a;
+            float3 s = va.rgb / max(a, 0.000001);
+            s = saturate((s - c3.x) / max(c3.y - c3.x, 0.00001));
+            s = pow(abs(s), 1.0 / max(c2.w, 0.01));
+            s = s + c1.w;
+            s = (s - 0.5) * (1.0 + c2.x) + 0.5;
+            float lum = dot(s, LUMA);
+            s = lerp(float3(lum, lum, lum), s, 1.0 + c2.y);
+            s = hue_rotate(s, c2.z);
+            s = max(s, float3(0.0, 0.0, 0.0));
+            v = float4(s * a, a);
+        } else if (op < 6.5) {
+            // 6 NOISE: p0 大きさ, p1 シード, p2 変化, p3 細かさ, p4 x, p5 y
+            float2 x = (q - float2(c2.w, c3.x)) / max(c1.w, 1.0);
+            float e0 = floor(c2.y);
+            float t = smoothstep(0.0, 1.0, c2.y - e0);
+            float n0 = fbm(x + seed_offset(c2.x + e0), c2.z);
+            float n1 = fbm(x + seed_offset(c2.x + e0 + 1.0), c2.z);
+            float nv = lerp(n0, n1, t);
+            v = float4(nv, nv, nv, 1.0);
+        } else if (op < 7.5) {
+            // 7 GRADIENT: p0 種類, p1 角度, p2 x, p3 y, p4 長さ, p5 色1, p6 色2, p7 不透明度1, p8 不透明度2
+            float2 d = q - float2(c2.y, c2.z);
+            float ang = radians(c2.x);
+            float len = max(c2.w, 1.0);
+            float tl = dot(d, float2(cos(ang), sin(ang))) / len + 0.5;
+            float tr = length(d) / len;
+            float tt = saturate((c1.w > 0.5) ? tr : tl);
+            float3 col = lerp(unpack_rgb(c3.x), unpack_rgb(c3.y), tt);
+            float al = saturate(lerp(c3.z, c3.w, tt));
+            v = float4(col * al, al);
+        } else {
+            // 8 COLOR: p0 色, p1 不透明度
+            float al = saturate(c2.x);
+            v = float4(unpack_rgb(c1.w) * al, al);
+        }
+
+        v = v * inside;
+        float dst = c0.y;
+        r0 = (abs(dst - 0.0) < 0.5) ? v : r0;
+        r1 = (abs(dst - 1.0) < 0.5) ? v : r1;
+        r2 = (abs(dst - 2.0) < 0.5) ? v : r2;
+        r3 = (abs(dst - 3.0) < 0.5) ? v : r3;
+        r4 = (abs(dst - 4.0) < 0.5) ? v : r4;
+        r5 = (abs(dst - 5.0) < 0.5) ? v : r5;
+        r6 = (abs(dst - 6.0) < 0.5) ? v : r6;
+        r7 = (abs(dst - 7.0) < 0.5) ? v : r7;
+        last = v;
+    }
+    return last;
+}
+]]
+
+--[[pixelshader@ps_node_displace:
+// 置換マップの明るさで元の画像をずらす。マップの外は 0.5（ずらさない）とみなす
+cbuffer NodeDisplace : register(b0) {
+    float4 map_rect;   // xy 元の画像の中での置換マップの左上 / zw 置換マップの幅と高さ
+    float4 prm;        // xy ずらす量（画素） / zw 元の画像の幅と高さ
+};
+Texture2D src_tex : register(t0);
+Texture2D map_tex : register(t1);
+SamplerState smp : register(s0);
+
+float4 ps_node_displace(float4 pos : SV_Position) : SV_Target {
+    float2 qm = floor(pos.xy - map_rect.xy);
+    float m = 0.5;
+    if (qm.x >= 0.0 && qm.y >= 0.0 && qm.x < map_rect.z && qm.y < map_rect.w) {
+        float4 mc = map_tex.Load(int3(int(qm.x), int(qm.y), 0));
+        m = dot(mc.rgb, float3(0.2126, 0.7152, 0.0722));
+    }
+    float2 d = (m - 0.5) * 2.0 * prm.xy;
+    float2 uv = (pos.xy - d) / prm.zw;
+    return src_tex.Sample(smp, uv);
+}
+]]
+
+-- グラフの書式・ノードの種類・実行の組み方の正本は仕様: AI/specifications/20261022_ノード_H_spec.md
+-- 文字列の解析と実行の計画は、グラフの文字列ごとにグローバルの NODE_H_CACHE に持つ（毎フレームは値の計算と実行だけ）
+
+local N = {}
+
+N.SELF = "ノード_H"
+N.MAX_INSTR = 64        -- まとめる 1 パスの命令の数（ps_node_vm の code[256] / 4）
+N.MAX_REGS = 8          -- レジスタの数（r0〜r7）
+N.MAX_TEX = 4           -- 1 パスの入力画像の数（tex0〜tex3）
+N.MAX_SLOTS = 6         -- 同時に持つ中間画像（cache）の数。FHD で cache と tempbuffer の枠は 7 枚（au2-filter-object）
+N.MAX_DOTS = 15000000   -- 同時に持つ中間画像の画素の合計の上限（枠 1600 万ドットから余裕を引いた値）
+N.CODE_FLOATS = 4 + 16 + 1024
+N.CACHE_KEEP = 32       -- 覚えておくグラフの数（入力の途中の文字列で増え続けないように）
+
+N.OP = { load = 1, mix = 2, matte = 3, mask = 4, adjust = 5, noise = 6, gradient = 7, color = 8 }
+N.MIX_MODES = { normal = 0, add = 1, multiply = 2, screen = 3, overlay = 4, darken = 5, lighten = 6, difference = 7, subtract = 8 }
+N.MASK_BY = { luma = 0, alpha = 1, color = 2, red = 3, green = 4, blue = 5 }
+N.GRAD_TYPES = { linear = 0, radial = 1 }
+
+-- ノードの種類。params は位置引数の順（名前, 種類, 既定値, 選択肢）。種類は image / num / enum。pw = 画素ごと（まとめられる）
+-- p は ps_node_vm の p0〜p8 へ入れる順。ia / ib / im は a / b / マスクのレジスタに入れる画像の引数
+N.TYPES = {
+  mix = { pw = true, op = "mix", params = {
+    { "a", "image" }, { "b", "image" }, { "amount", "num", 1 }, { "mode", "enum", "normal", N.MIX_MODES }, { "mask", "image", false } },
+    p = { "amount", "mode" }, ia = "a", ib = "b", im = "mask" },
+  matte = { pw = true, op = "matte", params = { { "src", "image" }, { "mask", "image" }, { "invert", "num", 0 } },
+    p = { "invert" }, ia = "src", ib = "mask" },
+  mask = { pw = true, op = "mask", params = {
+    { "src", "image" }, { "by", "enum", "luma", N.MASK_BY }, { "low", "num", 0 }, { "high", "num", 1 }, { "key", "num", 0xffffff }, { "invert", "num", 0 } },
+    p = { "by", "low", "high", "key", "invert" }, ia = "src" },
+  adjust = { pw = true, op = "adjust", params = {
+    { "src", "image" }, { "brightness", "num", 0 }, { "contrast", "num", 0 }, { "saturation", "num", 0 }, { "hue", "num", 0 },
+    { "gamma", "num", 1 }, { "black", "num", 0 }, { "white", "num", 1 } },
+    p = { "brightness", "contrast", "saturation", "hue", "gamma", "black", "white" }, ia = "src" },
+  noise = { pw = true, op = "noise", gen = true, params = {
+    { "scale", "num", 100 }, { "seed", "num", 0 }, { "evolve", "num", 0 }, { "octaves", "num", 3 }, { "x", "num", 0 }, { "y", "num", 0 } },
+    p = { "scale", "seed", "evolve", "octaves", "x", "y" } },
+  gradient = { pw = true, op = "gradient", gen = true, params = {
+    { "type", "enum", "linear", N.GRAD_TYPES }, { "angle", "num", 0 }, { "x", "num", 0 }, { "y", "num", 0 }, { "length", "num", 500 },
+    { "color1", "num", 0x000000 }, { "color2", "num", 0xffffff }, { "alpha1", "num", 1 }, { "alpha2", "num", 1 } },
+    p = { "type", "angle", "x", "y", "length", "color1", "color2", "alpha1", "alpha2" } },
+  color = { pw = true, op = "color", gen = true, params = { { "color", "num", 0xffffff }, { "alpha", "num", 1 } },
+    p = { "color", "alpha" } },
+  displace = { pw = false, params = { { "src", "image" }, { "map", "image" }, { "x", "num", 0 }, { "y", "num", 0 } } },
+  fx = { pw = false },
+}
+
+-- 式で使える名前（$1〜$8 は P[1]〜P[8] になる）。変数と関数を分けて持つ（関数だけが直後に ( を取れる）
+N.EXPR_VARS = { t = true, f = true, pi = true }
+N.EXPR_FUNCS = {
+  sin = true, cos = true, tan = true, abs = true, min = true, max = true,
+  floor = true, ceil = true, sqrt = true, clamp = true, lerp = true,
+}
+
+local function trim(s)
+  return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+-- 引用符と括弧の外のカンマで分ける
+function N.split_args(s)
+  local out, depth, quote, start = {}, 0, false, 1
+  for i = 1, #s do
+    local ch = s:sub(i, i)
+    if ch == '"' then
+      quote = not quote
+    elseif not quote then
+      if ch == "(" then
+        depth = depth + 1
+      elseif ch == ")" then
+        depth = depth - 1
+        if depth < 0 then return nil, "括弧の数が合わない" end
+      elseif ch == "," and depth == 0 then
+        out[#out + 1] = trim(s:sub(start, i - 1))
+        start = i + 1
+      end
+    end
+  end
+  if quote then return nil, "引用符が閉じていない" end
+  if depth ~= 0 then return nil, "括弧の数が合わない" end
+  local last = trim(s:sub(start))
+  if last ~= "" or #out > 0 then out[#out + 1] = last end
+  for _, a in ipairs(out) do
+    if a == "" then return nil, "空の引数がある" end
+  end
+  return out
+end
+
+-- 数の字句（10 進・小数・指数・0x の 16 進）。当たらなければ nil
+local function scan_number(s, i)
+  local h = s:match("^0[xX]%x+", i)
+  if h then return h end
+  local n = s:match("^%d+%.?%d*", i) or s:match("^%.%d+", i)
+  if not n then return nil end
+  local e = s:match("^[eE][%+%-]?%d+", i + #n)
+  return n .. (e or "")
+end
+
+-- 式を Lua の関数にする。定数なら数値を返す
+-- 仕様 3.2 の一覧の字句だけを通す（数・0x・$1〜$8・t f pi・関数・+ - * / % ^ ( ) ,）。
+-- Lua の書き方でも一覧に無いもの（-- のコメント・.. の連結・inf・nan・0b・P.t・(1)(2)・t()）は誤りにする（v0.2.0。5--3 が黙って 5 になっていた）
+function N.compile_expr(src)
+  local s = trim(src)
+  if s == "" then return nil, "値が空" end
+  if s:find("%-%-") then return nil, "「--」は使えない（引き算と負の数は 5 - -3 のように空けて書く）: " .. s end
+  local out, i, prev = {}, 1, nil -- prev: "val"（数・変数・$n・閉じ括弧の後）/ "fn" / "op" / nil（先頭）
+  while i <= #s do
+    local c = s:sub(i, i)
+    if c:find("%s") then
+      i = i + 1
+    else
+      local num = scan_number(s, i)
+      if num then
+        if s:sub(i + #num, i + #num):find("[%w_%.]") then return nil, "数の書き方が誤り: " .. s end
+        if prev == "val" then return nil, "値が続いている: " .. s end
+        out[#out + 1] = num
+        i = i + #num
+        prev = "val"
+      elseif c == "$" then
+        local d = s:match("^%$([1-8])", i)
+        if not d or s:sub(i + 2, i + 2):find("[%w_%.]") then return nil, "公開入力は $1〜$8: " .. s end
+        if prev == "val" then return nil, "値が続いている: " .. s end
+        out[#out + 1] = "P[" .. d .. "]"
+        i = i + 2
+        prev = "val"
+      elseif c:find("[%a_]") then
+        local w = s:match("^[%a_][%w_]*", i)
+        if prev == "val" then return nil, "値が続いている: " .. s end
+        if N.EXPR_FUNCS[w] then
+          if not s:find("^%s*%(", i + #w) then return nil, "関数 " .. w .. " の後に ( が無い: " .. s end
+          prev = "fn"
+        elseif N.EXPR_VARS[w] then
+          prev = "val"
+        else
+          return nil, "式に使えない名前: " .. w
+        end
+        out[#out + 1] = w
+        i = i + #w
+      elseif c == "(" then
+        if prev == "val" then return nil, "値の後に ( は書けない: " .. s end
+        out[#out + 1] = c
+        i = i + 1
+        prev = "op"
+      elseif c == ")" then
+        out[#out + 1] = c
+        i = i + 1
+        prev = "val"
+      elseif c:find("[%+%-%*/%%%^,]") then
+        out[#out + 1] = c
+        i = i + 1
+        prev = "op"
+      else
+        return nil, "式に使えない文字がある: " .. s
+      end
+    end
+  end
+  -- 定数（数 1 つか、符号と数）はそのまま数値にする
+  if #out == 1 and tonumber(out[1]) then return tonumber(out[1]) end
+  if #out == 2 and (out[1] == "-" or out[1] == "+") and tonumber(out[2]) then return tonumber(out[1] .. out[2]) end
+  local fn = loadstring("return " .. table.concat(out, " "))
+  if not fn then return nil, "式の書き方が誤り: " .. s end
+  return fn
+end
+
+-- 1 行を解析する。戻り値: node か nil, エラー文
+function N.parse_line(line, defined)
+  local id, rhs = line:match("^([%a_][%w_]*)%s*=%s*(.-)%s*$")
+  if not id then return nil, "「名前 = ノード(…)」の形でない" end
+  if id == "in" then return nil, "in は入力の画像の名前なので書き先にできない" end
+  if defined[id] then return nil, "名前 " .. id .. " が 2 回出てくる" end
+  local alias = rhs:match("^([%a_][%w_]*)$")
+  if alias then
+    if alias ~= "in" and not defined[alias] then return nil, "まだ無いノード " .. alias .. " を参照した" end
+    return { id = id, type = "alias", src = alias, img = { src = alias }, val = {} }
+  end
+  local tname, inner = rhs:match("^([%a_][%w_]*)%s*%((.*)%)$")
+  if not tname then return nil, "ノードの呼び出し「種類(…)」の形でない" end
+  local spec = N.TYPES[tname]
+  if not spec then return nil, "知らないノードの種類: " .. tname end
+  local args, aerr = N.split_args(inner)
+  if not args then return nil, aerr end
+  local node = { id = id, type = tname, img = {}, val = {} }
+
+  local function image_ref(v, what)
+    if v ~= "in" and not defined[v] then return nil, what .. " に、まだ無いノード " .. v .. " を書いた" end
+    return v
+  end
+
+  if tname == "fx" then
+    if #args < 2 then return nil, "fx(画像, \"効果名\", \"項目\", 値, …) の形でない" end
+    local src, e1 = image_ref(args[1], "fx の画像")
+    if not src then return nil, e1 end
+    node.img.src = src
+    local name = args[2]:match('^"(.*)"$')
+    if not name or name == "" then return nil, "fx の効果名は \"…\" で書く" end
+    if name:find(N.SELF, 1, true) then return nil, "fx で " .. N.SELF .. " 自身は呼べない" end
+    node.effect = name
+    node.pairs = {}
+    if (#args - 2) % 2 ~= 0 then return nil, "fx の項目と値の数が合わない" end
+    for i = 3, #args, 2 do
+      local item = args[i]:match('^"(.*)"$')
+      if not item then return nil, "fx の項目名は \"…\" で書く: " .. args[i] end
+      local sv = args[i + 1]:match('^"(.*)"$')
+      if sv then
+        node.pairs[#node.pairs + 1] = { item, sv }
+      else
+        local ex, eerr = N.compile_expr(args[i + 1])
+        if ex == nil then return nil, eerr end
+        node.pairs[#node.pairs + 1] = { item, ex }
+      end
+    end
+    return node
+  end
+
+  local by_name = {}
+  for _, pd in ipairs(spec.params) do by_name[pd[1]] = pd end
+  local given, pos = {}, 1
+  for _, a in ipairs(args) do
+    local key, v = a:match("^([%a_][%w_]*)%s*=%s*(.-)$")
+    local pd
+    if key then
+      pd = by_name[key]
+      if not pd then return nil, tname .. " に " .. key .. " という引数は無い" end
+    else
+      pd = spec.params[pos]
+      v = a
+      if not pd then return nil, tname .. " の引数が多すぎる" end
+      pos = pos + 1
+    end
+    if given[pd[1]] then return nil, tname .. " の " .. pd[1] .. " を 2 回書いた" end
+    given[pd[1]] = true
+    if pd[2] == "image" then
+      local r, e2 = image_ref(v, tname .. " の " .. pd[1])
+      if not r then return nil, e2 end
+      node.img[pd[1]] = r
+    elseif pd[2] == "enum" then
+      if pd[4][v] == nil then return nil, tname .. " の " .. pd[1] .. " に " .. v .. " は選べない" end
+      node.val[pd[1]] = pd[4][v]
+    else
+      local ex, eerr = N.compile_expr(v)
+      if ex == nil then return nil, eerr end
+      node.val[pd[1]] = ex
+    end
+  end
+  for _, pd in ipairs(spec.params) do
+    if not given[pd[1]] then
+      if pd[2] == "image" then
+        if pd[3] == nil then return nil, tname .. " の " .. pd[1] .. "（画像）が無い" end
+      elseif pd[2] == "enum" then
+        node.val[pd[1]] = pd[4][pd[3]]
+      else
+        node.val[pd[1]] = pd[3]
+      end
+    end
+  end
+  return node
+end
+
+-- グラフの文字列全体を解析する。戻り値: { nodes = {id → node}, order = {id…} } か nil, エラー文
+function N.parse(text)
+  local g = { nodes = {}, order = {} }
+  local defined = {}
+  local lineno = 0
+  local t = tostring(text or ""):gsub("\r", "")
+  t = t:gsub("（", "("):gsub("）", ")"):gsub("＝", "="):gsub("，", ","):gsub("＄", "$")
+  for line in (t .. "\n"):gmatch("([^\n]*)\n") do
+    lineno = lineno + 1
+    line = trim(line)
+    if line ~= "" and not line:find("^#") and not line:find("^%-%-") then
+      local node, err = N.parse_line(line, defined)
+      if not node then return nil, lineno .. " 行目: " .. err end
+      node.line = lineno
+      defined[node.id] = true
+      g.nodes[node.id] = node
+      g.order[#g.order + 1] = node.id
+    end
+  end
+  if not g.nodes.out then return nil, "out = … の行が無い" end
+  return g
+end
+
+-- 別名（x = y）をたどって実体の名前にする
+function N.resolve(g, id)
+  while id ~= "in" and g.nodes[id].type == "alias" do
+    id = g.nodes[id].src
+  end
+  return id
+end
+
+-- ノードの画像の入力（実体の名前の並び）
+function N.inputs(g, node)
+  local out = {}
+  for _, k in ipairs({ "src", "a", "b", "mask", "map" }) do
+    local v = node.img[k]
+    if v then out[#out + 1] = N.resolve(g, v) end
+  end
+  return out
+end
+
+-- まとめる 1 パスの命令列を組む。入力画像（leaf）を LOAD し、id までの画素ごとのノードを行の順に並べる。
+-- 入りきらない（入力画像・命令・レジスタのどれかが上限を超える）なら nil
+function N.build_vm(g, id, mat)
+  local nodes, leaves, seen = {}, {}, {}
+  local function walk(x)
+    if seen[x] then return end
+    seen[x] = true
+    if x ~= id and mat[x] then
+      leaves[#leaves + 1] = x
+      return
+    end
+    for _, s in ipairs(N.inputs(g, g.nodes[x])) do walk(s) end
+    nodes[#nodes + 1] = x
+  end
+  walk(id)
+  local function line_of(x) return x == "in" and 0 or g.nodes[x].line end
+  table.sort(nodes, function(a, b) return line_of(a) < line_of(b) end)
+  table.sort(leaves, function(a, b) return line_of(a) < line_of(b) end)
+  if #leaves > N.MAX_TEX then return nil end
+  local seq = {}
+  for i, x in ipairs(leaves) do seq[#seq + 1] = { kind = "load", id = x, tex = i - 1 } end
+  for _, x in ipairs(nodes) do seq[#seq + 1] = { kind = "node", id = x } end
+  if #seq > N.MAX_INSTR then return nil end
+  local last_use = {}
+  for i, ins in ipairs(seq) do
+    if ins.kind == "node" then
+      for _, s in ipairs(N.inputs(g, g.nodes[ins.id])) do last_use[s] = i end
+    end
+  end
+  -- レジスタの割り当て。入力を放してから書き先を取る（読みは書きより先なので、同じ命令で重なってよい）
+  local reg, free = {}, {}
+  for r = N.MAX_REGS - 1, 0, -1 do free[#free + 1] = r end
+  for i, ins in ipairs(seq) do
+    if ins.kind == "node" then
+      local released = {}
+      for _, s in ipairs(N.inputs(g, g.nodes[ins.id])) do
+        if last_use[s] == i and not released[s] then
+          released[s] = true
+          free[#free + 1] = reg[s]
+        end
+      end
+    end
+    if #free == 0 then return nil end
+    ins.reg = table.remove(free)
+    reg[ins.id] = ins.reg
+  end
+  return { kind = "vm", id = id, seq = seq, leaves = leaves, inputs = leaves, reg = reg }
+end
+
+-- 実行の計画。mode 0 = ノードごと（画素ごとのノードも 1 つずつ 1 パス）、1 = まとめる。target は出力するノード
+-- 戻り値: { passes, slot, slots, target } か nil, エラー文
+function N.plan(g, target, mode)
+  target = N.resolve(g, target)
+  local need = {}
+  local function mark(id)
+    if id == "in" or need[id] then return end
+    need[id] = true
+    for _, s in ipairs(N.inputs(g, g.nodes[id])) do mark(s) end
+  end
+  mark(target)
+  local order = {}
+  for _, id in ipairs(g.order) do
+    if need[id] and g.nodes[id].type ~= "alias" then order[#order + 1] = id end
+  end
+
+  -- cache に置くノード: in・パスを切るノード（fx / displace）とその入力・出力。ノードごとなら全部
+  local mat = { ["in"] = true }
+  if target ~= "in" then mat[target] = true end
+  for _, id in ipairs(order) do
+    local node = g.nodes[id]
+    local spec = N.TYPES[node.type]
+    if mode == 0 or not spec.pw then mat[id] = true end
+    if not spec.pw then
+      for _, s in ipairs(N.inputs(g, node)) do mat[s] = true end
+    end
+  end
+
+  -- 1 パスに入りきらなければ、そのノードの入力も cache に置いて組み直す（cache に置くノードは増える一方なので必ず終わる）
+  local passes
+  while true do
+    passes = {}
+    local retry = false
+    for _, id in ipairs(order) do
+      if mat[id] then
+        local node = g.nodes[id]
+        if node.type == "fx" or node.type == "displace" then
+          passes[#passes + 1] = { kind = node.type, id = id, inputs = N.inputs(g, node) }
+        else
+          local p = N.build_vm(g, id, mat)
+          if not p then
+            for _, s in ipairs(N.inputs(g, node)) do
+              if not mat[s] then
+                mat[s] = true
+                retry = true
+              end
+            end
+            if not retry then return nil, id .. " が 1 パスに入りきらない" end
+            break
+          end
+          passes[#passes + 1] = p
+        end
+      end
+    end
+    if not retry then break end
+  end
+
+  -- cache の割り当て。使い終わった画像の場所を使い回す。in（場所 1）と出力は最後まで持つ。
+  -- 書き先を取ってから入力を放す（同じパスで入力と書き先が重ならない）
+  local last_pass = {}
+  for i, p in ipairs(passes) do
+    for _, s in ipairs(p.inputs) do last_pass[s] = i end
+  end
+  local slot, free, nslots = { ["in"] = 1 }, {}, 1
+  for i, p in ipairs(passes) do
+    if #free > 0 then
+      p.slot = table.remove(free)
+    else
+      nslots = nslots + 1
+      p.slot = nslots
+    end
+    slot[p.id] = p.slot
+    p.release = {}
+    for _, x in ipairs(p.inputs) do
+      if last_pass[x] == i and x ~= "in" and x ~= target and not p.release[x] then
+        p.release[x] = true
+        free[#free + 1] = slot[x]
+      end
+    end
+  end
+  if nslots > N.MAX_SLOTS then
+    return nil, "同時に持つ中間画像が " .. nslots .. " 枚になる（上限 " .. N.MAX_SLOTS .. "）。分岐を減らすか、実行方式を「まとめる」にする"
+  end
+  return { passes = passes, slot = slot, slots = nslots, target = target }
+end
+
+-- 1 フレームぶんの値を求める。式の関数は env で走らせる
+function N.value_of(v, env)
+  if type(v) == "function" then
+    setfenv(v, env)
+    local ok, r = pcall(v)
+    if not ok or type(r) ~= "number" or r ~= r then return 0 end
+    return r
+  end
+  return v
+end
+
+function N.slot_name(s)
+  return "cache:node_h/" .. s
+end
+
+local function warn_once(msg)
+  local key = "node_h_warn:" .. msg
+  if global[key] then return end
+  global[key] = "1"
+  print("@warn", msg)
+end
+
+-- ここから 1 フレームの処理 -----------------------------------------------------------
+
+if NODE_H_CACHE == nil or NODE_H_CACHE_COUNT == nil or NODE_H_CACHE_COUNT > N.CACHE_KEEP then
+  NODE_H_CACHE = {}
+  NODE_H_CACHE_COUNT = 0
+end
+local mode = math.floor(tonumber(engine) or 1)
+local view_id = trim(tostring(view or ""))
+local key = mode .. "|" .. view_id .. "|" .. tostring(graph)
+local entry = NODE_H_CACHE[key]
+if not entry then
+  local g, err = N.parse(graph)
+  local plan
+  if g then
+    local target = "out"
+    if view_id ~= "" then
+      if view_id == "in" or g.nodes[view_id] then
+        target = view_id
+      else
+        warn_once("表示するノード " .. view_id .. " がグラフに無いので out を出す")
+      end
+    end
+    plan, err = N.plan(g, target, mode)
+  end
+  entry = { g = g, plan = plan, err = err }
+  NODE_H_CACHE[key] = entry
+  NODE_H_CACHE_COUNT = NODE_H_CACHE_COUNT + 1
+end
+if not entry.plan then
+  warn_once("グラフを実行できない（素通しにした）: " .. tostring(entry.err))
+  return
+end
+local g, plan = entry.g, entry.plan
+if plan.target == "in" then return end
+
+local env = {
+  P = { p1, p2, p3, p4, p5, p6, p7, p8 },
+  t = obj.time, f = obj.frame, pi = math.pi,
+  sin = math.sin, cos = math.cos, tan = math.tan, abs = math.abs, min = math.min, max = math.max,
+  floor = math.floor, ceil = math.ceil, sqrt = math.sqrt,
+  clamp = function(x, a, b) return math.max(a, math.min(b, x)) end,
+  lerp = function(a, b, s) return a + (b - a) * s end,
+}
+
+local is_filter = obj.getinfo("filter")
+local W0, H0 = obj.w, obj.h
+local size = { ["in"] = { W0, H0 } }
+obj.copybuffer(N.slot_name(1), "object")
+local live_dots = { ["in"] = W0 * H0 }
+
+-- ノードの画像の大きさ。生成するノードは in と同じ、mix は 2 つの大きい方、ほかは元の画像と同じ（fx は掛けた後に測る）
+local function node_size(id)
+  if size[id] then return size[id] end
+  local node = g.nodes[id]
+  if node.type == "alias" then return node_size(N.resolve(g, id)) end
+  local s
+  if N.TYPES[node.type].gen then
+    s = size["in"]
+  elseif node.type == "mix" then
+    local a, b = node_size(N.resolve(g, node.img.a)), node_size(N.resolve(g, node.img.b))
+    s = { math.max(a[1], b[1]), math.max(a[2], b[2]) }
+  else
+    s = node_size(N.resolve(g, node.img.src))
+  end
+  size[id] = s
+  return s
+end
+
+-- 中央に置いたときの左上
+local function offset(outer, inner)
+  return math.floor((outer[1] - inner[1]) / 2), math.floor((outer[2] - inner[2]) / 2)
+end
+
+local log = {}
+local VARS = { "ox", "oy", "oz", "rx", "ry", "rz", "cx", "cy", "cz", "zoom", "alpha", "aspect", "sx", "sy", "sz" }
+
+for _, p in ipairs(plan.passes) do
+  local dst = N.slot_name(p.slot)
+  local node = g.nodes[p.id]
+  if p.kind == "fx" then
+    obj.copybuffer("object", N.slot_name(plan.slot[p.inputs[1]]))
+    local saved = {}
+    for _, k in ipairs(VARS) do saved[k] = obj[k] end
+    local args = {}
+    for _, pr in ipairs(node.pairs) do
+      args[#args + 1] = pr[1]
+      if type(pr[2]) == "string" then
+        args[#args + 1] = pr[2]
+      else
+        args[#args + 1] = N.value_of(pr[2], env)
+      end
+    end
+    local w0, h0 = obj.w, obj.h
+    local ok, err = pcall(obj.effect, node.effect, unpack(args))
+    if not ok then warn_once("fx " .. p.id .. " の効果を掛けられない: " .. node.effect .. "（" .. tostring(err) .. "）") end
+    if timelog == 1 or timelog == true then
+      -- 切り分け用（NOD-07）: 効果が変えた変数と大きさを出す（戻す前の値）
+      local changed = {}
+      for _, k in ipairs(VARS) do
+        if obj[k] ~= saved[k] then changed[#changed + 1] = string.format("%s %.3f→%.3f", k, saved[k] or 0, obj[k] or 0) end
+      end
+      print("@warn", string.format("[%s] fx %s %s: 大きさ %dx%d→%dx%d 変わった変数 %s", N.SELF, p.id, node.effect, w0, h0, obj.w, obj.h,
+        #changed > 0 and table.concat(changed, " ") or "なし"))
+    end
+    for _, k in ipairs(VARS) do obj[k] = saved[k] end
+    size[p.id] = { obj.w, obj.h }
+    obj.copybuffer(dst, "object")
+  elseif p.kind == "displace" then
+    local s = node_size(p.id)
+    local m = node_size(N.resolve(g, node.img.map))
+    local mx, my = offset(s, m)
+    obj.clearbuffer(dst, s[1], s[2])
+    obj.pixelshader("ps_node_displace", dst,
+      { N.slot_name(plan.slot[N.resolve(g, node.img.src)]), N.slot_name(plan.slot[N.resolve(g, node.img.map)]) },
+      { mx, my, m[1], m[2], N.value_of(node.val.x, env), N.value_of(node.val.y, env), s[1], s[2] }, "copy", "clip")
+  else
+    local s = node_size(p.id)
+    local c = {}
+    for i = 1, N.CODE_FLOATS do c[i] = 0 end
+    c[1], c[2], c[3], c[4] = #p.seq, #p.leaves, s[1], s[2]
+    local res = {}
+    for i, leaf in ipairs(p.leaves) do
+      local ls = node_size(leaf)
+      local b = 4 + (i - 1) * 4
+      c[b + 1], c[b + 2] = offset(s, ls)
+      c[b + 3], c[b + 4] = ls[1], ls[2]
+      res[i] = N.slot_name(plan.slot[leaf])
+    end
+    -- 命令 k は c[20 + 16(k-1) + 1 …]: c0 = 種類・書き先・a・b、c1 = マスク・幅・高さ・p0、c2 = p1〜p4、c3 = p5〜p8
+    for k, ins in ipairs(p.seq) do
+      local b = 20 + (k - 1) * 16
+      local ns = node_size(ins.id)
+      c[b + 2], c[b + 5], c[b + 6], c[b + 7] = ins.reg, -1, ns[1], ns[2]
+      if ins.kind == "load" then
+        c[b + 1], c[b + 3] = N.OP.load, ins.tex
+      else
+        local nd = g.nodes[ins.id]
+        local spec = N.TYPES[nd.type]
+        c[b + 1] = N.OP[spec.op]
+        if spec.ia then c[b + 3] = p.reg[N.resolve(g, nd.img[spec.ia])] end
+        if spec.ib then c[b + 4] = p.reg[N.resolve(g, nd.img[spec.ib])] end
+        if spec.im and nd.img[spec.im] then c[b + 5] = p.reg[N.resolve(g, nd.img[spec.im])] end
+        for j, pname in ipairs(spec.p) do
+          c[b + 7 + j] = N.value_of(nd.val[pname], env)
+        end
+      end
+    end
+    obj.clearbuffer(dst, s[1], s[2])
+    obj.pixelshader("ps_node_vm", dst, res, c)
+  end
+  -- 画素の合計を見張る（枠を超えると、最も長く使っていない cache が黙って消える）
+  local s = node_size(p.id)
+  live_dots[p.id] = s[1] * s[2]
+  local dots = 0
+  for _, v in pairs(live_dots) do dots = dots + v end
+  if dots > N.MAX_DOTS then
+    warn_once("中間画像の画素の合計が " .. dots .. " になり、上限 " .. N.MAX_DOTS .. " を超えた（素通しにした）")
+    obj.copybuffer("object", N.slot_name(1))
+    return
+  end
+  for x in pairs(p.release) do live_dots[x] = nil end
+  log[#log + 1] = p.kind .. ":" .. p.id
+end
+
+-- 出力。フィルタオブジェクトは元の大きさに戻す（中央に置き、はみ出しは切る）
+local out_slot = N.slot_name(plan.slot[plan.target])
+if is_filter then
+  local s = size[plan.target]
+  local c = {}
+  for i = 1, N.CODE_FLOATS do c[i] = 0 end
+  c[1], c[2], c[3], c[4] = 1, 1, W0, H0
+  c[5], c[6] = offset({ W0, H0 }, s)
+  c[7], c[8] = s[1], s[2]
+  c[21], c[22], c[23], c[25], c[26], c[27] = N.OP.load, 0, 0, -1, W0, H0
+  obj.copybuffer("object", N.slot_name(1))
+  obj.pixelshader("ps_node_vm", "object", { out_slot }, c)
+else
+  obj.copybuffer("object", out_slot)
+end
+
+if timelog == 1 or timelog == true then
+  print("@warn", string.format("[%s] 方式=%s パス=%d cache=%d %.2fms %s", N.SELF, mode == 1 and "まとめる" or "ノードごと",
+    #plan.passes, plan.slots, obj.getinfo("script_time") or 0, table.concat(log, " ")))
+end

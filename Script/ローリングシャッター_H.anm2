@@ -1,0 +1,207 @@
+--information:ローリングシャッター_H v1.00 by HexBrowns
+--label:HexScript
+--group:読み出し
+--track@readout:読み出し時間(フレーム),0,30,1,0.01
+--select@direction:読み出しの向き=0,上から=0,下から=1,左から=2,右から=3
+--track@strength:強さ,0,400,100,0.1
+--track@bands:帯の数,2,512,64,1
+--check@use_motion:動きを読む,1
+--group:手動のずれ
+--track@manual_vx:手動X速度(px毎フレーム),-1000,1000,0,0.01
+--track@manual_vr:手動回転速度(度毎フレーム),-180,180,0,0.01
+--group
+
+--[[
+HexBrowns Non-Commercial License 1.0
+
+Copyright (c) 2026 HexBrowns
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this
+software and associated documentation files (the "Software"), to use, copy, modify,
+merge, publish and distribute the Software, as long as the Software and modified
+versions of it are not commercialized.
+
+Commercializing means selling the Software or a modified version of it, or bundling
+it with a paid product or service.
+
+Using the Software to produce videos, images and other works is permitted, including
+works for which the user receives payment or revenue.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+センサーを 1 行ずつ順に読み出すローリングシャッターの歪みを、オブジェクトの動きから作る。
+
+- 画像を読み出しの向きに N 本の帯に分け、帯の境目 k（読み出しの順番の割合 f = k/N）を
+  時刻 t + (f - 0.5) × 読み出し時間 でのオブジェクトの位置・回転に置く。
+  基準は真ん中の行（f = 0.5 の行は今の位置のまま）。先に読む行は過去、後に読む行は未来の位置になる
+  （物理と同じ順。上から読むなら、右へ動くものは上が左に残って「\」に傾く）。
+- 位置・回転は obj.getvalue("x" / "y" / "rz", 時刻)（lua.txt の「関数」の obj.getvalue。
+  出力項目＝標準描画の値）で読み、今の時刻との差を画像の座標へ戻して頂点をずらす。
+  オブジェクトの範囲の外の時刻は、端の 1 フレームの傾きで直線に延ばす（シークしても同じ結果）。
+- 手動X速度・手動回転速度は、読んだ動きに足す一定の速度。グループ制御や他の効果で動かしていて
+  標準描画に動きが無いときは、「動きを読む」を外してこちらで歪ませる。
+- 画面への写し方（モザイク_H と同じ。検証 MOZ-06）:
+    画面 = 位置 + R(回転) × S(拡大率) × (画像の点 - 中心)
+  時刻 τ の行の点 q を、今の変換で同じ画面位置に来る画像の点 x に置く:
+    x - c = S⁻¹ R(-θt) ΔP + S⁻¹ R(Δθ) S (q - c)
+- 帯の境目の 2 頂点を上下（左右）の帯で共有するので、帯の間に隙間は出ない。
+  描いた絵は tempbuffer に収まるまで上下・左右を同じだけ広げて描き、object に戻す（はみ出しを切らない。
+  中心がそろうので obj.cx / cy は変えない。参照実装 @ShapeDistort_H のパペット）。
+- フィルタオブジェクト（画面全体）では大きさを変えられず動きも無いので、何もしない。
+
+検証器: AI/scripts/ローリングシャッター_H/verify_rolling_shutter.py
+]]
+
+if obj.getinfo("filter") then return end
+
+local W0, H0 = obj.w, obj.h
+if W0 <= 0 or H0 <= 0 then return end
+
+local fps = obj.framerate
+if fps == nil or fps <= 0 then fps = 30 end
+local T = math.max(0, readout or 0)
+local s_amt = math.max(0, (strength or 0) / 100)
+local N = math.max(2, math.min(512, math.floor((bands or 64) + 0.5)))
+local dir = math.floor((direction or 0) + 0.5)
+local vx_m = manual_vx or 0
+local vr_m = manual_vr or 0
+local read_motion = (use_motion == 1 or use_motion == true)
+
+if T <= 0 or s_amt <= 0 then return end
+
+-- 標準描画の値を時刻つきで読む。範囲の外は端の 1 フレームの傾きで延ばす
+-- （lua.txt に範囲外の扱いの記述が無いので自分で決める。終点の後は本体も直線で延ばす: au2-lua-pitfalls）
+local t_now = obj.time or 0
+local h = 1 / fps
+local t_hi = math.max(0, ((obj.totalframe or 1) - 1) / fps)
+local function gv(name, tt)
+  local v = obj.getvalue(name, tt)
+  return tonumber(v)
+end
+local function sample(name, tt)
+  if tt < 0 then
+    local a = gv(name, 0)
+    if a == nil then return nil end
+    local t1 = math.min(h, t_hi)
+    if t1 <= 0 then return a end
+    local b = gv(name, t1)
+    if b == nil then return a end
+    return a + (b - a) / t1 * tt
+  elseif tt > t_hi then
+    local a = gv(name, t_hi)
+    if a == nil then return nil end
+    local t0 = math.max(0, t_hi - h)
+    if t_hi - t0 <= 0 then return a end
+    local b = gv(name, t0)
+    if b == nil then return a end
+    return a + (a - b) / (t_hi - t0) * (tt - t_hi)
+  end
+  return gv(name, tt)
+end
+
+local x_now, y_now, r_now
+if read_motion then
+  x_now, y_now, r_now = sample("x", t_now), sample("y", t_now), sample("rz", t_now)
+  if x_now == nil or y_now == nil or r_now == nil then read_motion = false end
+end
+
+-- 今の変換（標準描画 × ここまでの効果）
+local sx = (tonumber((obj.getvalue("sx"))) or 1) * (obj.sx or 1)
+local sy = (tonumber((obj.getvalue("sy"))) or 1) * (obj.sy or 1)
+if math.abs(sx) < 1e-6 or math.abs(sy) < 1e-6 then return end
+local cx = (tonumber((obj.getvalue("cx"))) or 0) + (obj.cx or 0)
+local cy = (tonumber((obj.getvalue("cy"))) or 0) + (obj.cy or 0)
+local rz_now = ((r_now or tonumber((obj.getvalue("rz"))) or 0) + (obj.rz or 0)) * math.pi / 180
+local cos_n, sin_n = math.cos(-rz_now), math.sin(-rz_now)
+
+-- 境目 k の時刻のずれ（画面の平行移動 dpx, dpy と回転 dth[ラジアン]）
+local dpx, dpy, dth = {}, {}, {}
+local any_motion = false
+for k = 0, N do
+  local f = k / N
+  if dir == 1 or dir == 3 then f = 1 - f end
+  local dtf = (f - 0.5) * T            -- フレーム
+  local mx, my, mr = 0, 0, 0
+  if read_motion then
+    local tt = t_now + dtf / fps
+    mx = (sample("x", tt) or x_now) - x_now
+    my = (sample("y", tt) or y_now) - y_now
+    mr = (sample("rz", tt) or r_now) - r_now
+  end
+  mx = (mx + vx_m * dtf) * s_amt
+  my = my * s_amt
+  mr = (mr + vr_m * dtf) * s_amt
+  dpx[k], dpy[k], dth[k] = mx, my, mr * math.pi / 180
+  if math.abs(mx) > 1e-3 or math.abs(my) > 1e-3 or math.abs(mr) > 1e-4 then any_motion = true end
+end
+if not any_motion then return end
+
+-- 画像の点 (qx, qy)（中心原点）を境目 k の時刻の位置へ移した画像の点
+local function warp(k, qx, qy)
+  local dx, dy = (qx - cx) * sx, (qy - cy) * sy
+  local c, s = math.cos(dth[k]), math.sin(dth[k])
+  local rx, ry = c * dx - s * dy, s * dx + c * dy
+  local px, py = dpx[k], dpy[k]
+  local lx = cos_n * px - sin_n * py
+  local ly = sin_n * px + cos_n * py
+  return cx + (rx + lx) / sx, cy + (ry + ly) / sy
+end
+
+-- 境目の 2 頂点（横の帯なら左端と右端、縦の帯なら上端と下端）
+local hw, hh = W0 / 2, H0 / 2
+local ax, ay, bx, by = {}, {}, {}, {}
+local ex, ey = hw, hh
+for k = 0, N do
+  if dir <= 1 then
+    local qy = -hh + H0 * k / N
+    ax[k], ay[k] = warp(k, -hw, qy)
+    bx[k], by[k] = warp(k, hw, qy)
+  else
+    local qx = -hw + W0 * k / N
+    ax[k], ay[k] = warp(k, qx, -hh)
+    bx[k], by[k] = warp(k, qx, hh)
+  end
+  ex = math.max(ex, math.abs(ax[k]), math.abs(bx[k]))
+  ey = math.max(ey, math.abs(ay[k]), math.abs(by[k]))
+end
+
+-- 帯（四角）を時計回り（左上 → 右上 → 右下 → 左下）で並べる。uv は画素
+local list = {}
+for k = 0, N - 1 do
+  if dir <= 1 then
+    local v0, v1 = H0 * k / N, H0 * (k + 1) / N
+    list[k + 1] = {
+      ax[k], ay[k], 0, bx[k], by[k], 0, bx[k + 1], by[k + 1], 0, ax[k + 1], ay[k + 1], 0,
+      0, v0, W0, v0, W0, v1, 0, v1,
+    }
+  else
+    local u0, u1 = W0 * k / N, W0 * (k + 1) / N
+    list[k + 1] = {
+      ax[k], ay[k], 0, ax[k + 1], ay[k + 1], 0, bx[k + 1], by[k + 1], 0, bx[k], by[k], 0,
+      u0, 0, u1, 0, u1, H0, u0, H0,
+    }
+  end
+end
+
+-- 描く先: 中心をそろえたまま、絵が収まるまで上下・左右を同じだけ広げる（元の絵と画素の位置がそろう）。
+-- tempbuffer は cache と 1600 万ドットの枠を共有する（au2-filter-object）ので 800 万ドットまで。超える分は切れる
+local SIZE_BUDGET = 8000000
+local max_w, max_h = obj.getinfo("image_max")
+max_w, max_h = max_w or 16384, max_h or 16384
+local pad_x = math.min(math.max(0, math.ceil(ex - hw)) + 2, math.max(0, math.floor((max_w - W0) / 2)))
+local pad_y = math.min(math.max(0, math.ceil(ey - hh)) + 2, math.max(0, math.floor((max_h - H0) / 2)))
+local px, py = 0, 0
+for k = 64, 0, -1 do
+  px, py = math.floor(pad_x * k / 64), math.floor(pad_y * k / 64)
+  if (W0 + 2 * px) * (H0 + 2 * py) <= SIZE_BUDGET then break end
+end
+
+obj.setoption("drawtarget", "tempbuffer", W0 + 2 * px, H0 + 2 * py)
+obj.drawpoly(list)
+obj.setoption("drawtarget", "framebuffer")
+obj.copybuffer("object", "tempbuffer")

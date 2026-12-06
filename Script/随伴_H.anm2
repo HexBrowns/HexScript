@@ -1,0 +1,243 @@
+-- HexBrowns Non-Commercial License 1.0
+--
+-- Copyright (c) 2026 HexBrowns
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy of this
+-- software and associated documentation files (the "Software"), to use, copy, modify,
+-- merge, publish and distribute the Software, as long as the Software and modified
+-- versions of it are not commercialized.
+--
+-- Commercializing means selling the Software or a modified version of it, or bundling
+-- it with a paid product or service.
+--
+-- Using the Software to produce videos, images and other works is permitted, including
+-- works for which the user receives payment or revenue.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+-- INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+-- PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+-- HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-- OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+-- SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--information:随伴 v1.21.1 by HexBrowns
+--label:HexScript
+
+--track@cp_num:数,1,64,4,1
+--track@cp_rx:半径X,-4000,4000,200,0.1
+--track@cp_ry:半径Y,-4000,4000,200,0.1
+--track@cp_tilt_x:傾きX(度),-180,180,0,0.1
+--track@cp_tilt_y:傾きY(度),-180,180,0,0.1
+--track@cp_back:奥の大きさ(%),1,100,50,0.1
+--track@cp_start:開始角度(度),-3600,3600,0,0.1
+--track@cp_orbit:公転(度),-3600,3600,0,0.1
+--track@cp_zoom:拡大率(%),0,1000,100,0.1
+--track@cp_alpha:不透明度(%),0,100,100,0.1
+--select@cp_dir:向き=0,そのまま=0,公転に合わせて回す=1
+--check@cp_body:本体を表示,1
+--check@cp_filter_body:フィルタを本体にも掛ける,0
+
+--[[pixelshader@cp_compose:
+// 本体と随伴をすべて 1 回のシェーダーで 1 枚の画像に合成する。
+// Lua 側で、随伴を奥（Z が大きい）から手前の順に並べた d[k] = (中心X, 中心Y, cos(回転) / 奥行きの大きさ, sin(回転) / 奥行きの大きさ) を渡す。
+// 奥行きの大きさ（手前 = 1、奥ほど小さい）で割っておくと、逆変換の中で随伴ごとの大きさが掛かる。
+// 本体は Z = 0 として、Z が正の随伴（奥）の後ろ・Z が 0 以下の随伴（手前）の前、つまり body_at 番目に挿し込む。
+// 出力画素 p（キャンバスの中心が原点・y は下向き）から、随伴ごとに逆変換（中心へ移動 → 回転 → 拡大）で
+// 元の画像の位置を求めて読み、奥から手前へ「乗算済みアルファの over」で重ねる。
+// 画像は乗算済みアルファのまま扱う（不透明度は随伴の RGBA 全部に掛ける。本体には掛けない）。範囲の外は sampler "clip" で透明。
+cbuffer P : register(b0) {
+    float2 cv_size;    // 0-1   キャンバスの大きさ
+    float2 comp_size;  // 2-3   随伴の画像（フィルタ取り込み後）の大きさ
+    float2 body_size;  // 4-5   本体の画像の大きさ
+    float cnt;         // 6     随伴の数
+    float body_at;     // 7     本体を挿し込む位置（先に描く随伴の数）。本体を合成に入れないときは -1
+    float zoom_v;      // 8     拡大率（倍。0 にしない）
+    float alpha_v;     // 9     不透明度（0〜1）
+    float pad0;        // 10
+    float pad1;        // 11
+    float4 d[64];      // 12-267 奥から手前の順の (中心X, 中心Y, cos / 奥行きの大きさ, sin / 奥行きの大きさ)
+};
+Texture2D tex_c : register(t0);
+Texture2D tex_b : register(t1);
+SamplerState smp : register(s0);
+
+float4 cp_compose(float4 pos : SV_Position) : SV_Target {
+    float2 p = pos.xy - cv_size * 0.5;
+    float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+    int n = (int)cnt;
+    int bk = (int)body_at;
+    int total = n;
+    if (bk >= 0) {
+        total = n + 1;
+    }
+    [loop]
+    for (int k = 0; k < total; ++k) {
+        float4 s = float4(0.0, 0.0, 0.0, 0.0);
+        if (k == bk) {
+            float2 uv_b = (p + body_size * 0.5) / body_size;
+            s = tex_b.SampleLevel(smp, uv_b, 0);
+        } else {
+            int ik = k;
+            if (bk >= 0 && k > bk) {
+                ik = k - 1;
+            }
+            float4 dd = d[ik];
+            float2 df = p - dd.xy;
+            float2 q = float2(dd.z * df.x + dd.w * df.y, -dd.w * df.x + dd.z * df.y) / zoom_v;
+            float2 uv_c = (q + comp_size * 0.5) / comp_size;
+            s = tex_c.SampleLevel(smp, uv_c, 0) * alpha_v;
+        }
+        acc = s + acc * (1.0 - s.a);
+    }
+    return acc;
+}
+]]
+
+-- 随伴_H v1.21.1
+-- 公転(度) は、その時点の公転角度（開始角度に足す。360 で 1 周分。正の値で時計回り）。中間点で動かした値がそのまま角度になる。
+-- 本体（このオブジェクト）の相対位置に、本体と同じ見た目の随伴を円（楕円）に並べて公転させる。
+-- 軌道は「傾きX・傾きY」で 3D に傾けられる。
+--   傾きX が正: 軌道の上側が奥（+Z）へ、傾きY が正: 軌道の右側が奥へ。X 軸回り → Y 軸回りの順に回す。
+--   本体を Z = 0 として、Z が正の随伴は本体の奥、Z が 0 以下の随伴は本体の手前に重なる。
+--   随伴どうしも Z の大きい方（奥）から描くので、公転につれて隠れたり現れたりする。Z が同じなら番号の小さい方が奥。
+-- 奥行きの大きさ: 軌道でいちばん手前の位置の随伴を 100%、いちばん奥の位置の随伴を「奥の大きさ(%)」とし、その間は Z に比例して縮める。
+--   軌道の Z の幅は傾きと半径だけで決まる（時間に依らない）ので、どの随伴も同じ位置に来れば同じ大きさになる。
+--   傾き 0（Z の幅が 0）ではすべて 100%。本体の大きさと位置は変わらない（拡大率は奥行きの大きさに掛かる）。
+-- 本体も随伴もシェーダーで 1 枚の画像に合成してから 1 回だけ描く（数が多くても速い）。
+-- 位置は本体の座標・回転・拡大率にそのままついてくる（キャンバスの中心 = 本体の中心）。
+-- このスクリプトより後ろのフィルタ効果は obj.effect()（引数なし）で先に取り込み、随伴にだけ掛ける。
+-- 「フィルタを本体にも掛ける」が ON のときは、取り込んだ後の画像で本体も描く。
+-- ※ このコメント内で行頭に @ を置かないこと（分割されるファイルではないが念のため）。
+-- 検算: AI/scripts/随伴_H/verify_companion.py
+
+local MAX_N = 64
+local HALF = 8000000    -- cache は 1600 万ドットの枠を tempbuffer と共有する。随伴の画像と本体の画像で半分ずつ
+
+local n = math.floor(cp_num + 0.5)
+if n < 1 then n = 1 end
+if n > MAX_N then n = MAX_N end
+local zoom_v = math.max(cp_zoom / 100, 0.0001)
+local alpha = cp_alpha / 100
+local show_body = (cp_body == 1 or cp_body == true)
+local filter_body = (cp_filter_body == 1 or cp_filter_body == true)
+local turn = (cp_dir == 1)
+local base = cp_start + cp_orbit
+
+-- 本体: フィルタを掛けない設定なら、取り込む前の画像を cache へ退避して合成に入れる
+local body_in = false
+local bw, bh = 1, 1
+if show_body and not filter_body then
+  if obj.w * obj.h <= HALF then
+    bw, bh = obj.w, obj.h
+    obj.copybuffer("cache:cp_body", "object")
+    body_in = true
+  else
+    obj.draw(0, 0, 0, 1, 1, 0, 0, 0)    -- 合成に入れられない大きさは、そのまま描く
+  end
+end
+
+-- 以降のフィルタ効果をここで実行する（これ以降は随伴だけに掛かった画像になる）
+obj.effect()
+
+local cw, ch = obj.w, obj.h
+if show_body and filter_body then
+  if cw * ch <= HALF then
+    bw, bh = cw, ch
+    body_in = true
+  else
+    obj.draw(0, 0, 0, 1, 1, 0, 0, 0)
+  end
+end
+
+if cw * ch + bw * bh > 16000000 then
+  print("@warn", "[随伴_H] 画像が大きすぎて随伴を描けません w=" .. cw .. " h=" .. ch)
+  return
+end
+obj.copybuffer("cache:cp_comp", "object")
+if body_in and filter_body then
+  obj.copybuffer("cache:cp_body", "object")
+end
+if not body_in then
+  obj.clearbuffer("cache:cp_body", 1, 1)    -- シェーダーの 2 つ目の入力は、本体なしでも置く
+end
+
+-- 随伴の位置: 楕円 → 傾き（X 軸回り → Y 軸回り）。z は奥行き（+ が奥）
+local tx, ty = math.rad(cp_tilt_x), math.rad(cp_tilt_y)
+local ctx, stx, cty, sty = math.cos(tx), math.sin(tx), math.cos(ty), math.sin(ty)
+-- 奥行きの大きさ: Z の幅（軌道の Z の最大値）に対し、手前（-z_max）= 1、奥（+z_max）= 奥の大きさ
+local back = math.max(cp_back / 100, 0.01)
+local z_max = math.sqrt((cp_rx * sty) ^ 2 + (cp_ry * stx * cty) ^ 2)
+local function depth_size(z)
+  if z_max < 1e-9 then return 1 end
+  local t = math.min(1, math.max(0, (z + z_max) / (2 * z_max)))
+  return 1 + (back - 1) * t
+end
+local items = {}
+for i = 0, n - 1 do
+  local a = math.rad(base + 360 * i / n)
+  local x0, y0 = math.sin(a) * cp_rx, -math.cos(a) * cp_ry
+  local y1 = y0 * ctx
+  local z1 = -y0 * stx
+  local z2 = x0 * sty + z1 * cty
+  local ds = depth_size(z2)
+  local rot = turn and a or 0
+  -- 回転の cos / sin を大きさで割っておくと、シェーダーの逆変換で随伴ごとの大きさが掛かる
+  items[i + 1] = {
+    x = x0 * cty - z1 * sty, y = y1, z = z2,
+    c = math.cos(rot) / ds, s = math.sin(rot) / ds, i = i,
+  }
+end
+-- 奥（z が大きい）から手前へ。z が同じなら番号の小さい方を先に（傾き 0 では番号順）
+table.sort(items, function(p, q)
+  if p.z ~= q.z then return p.z > q.z end
+  return p.i < q.i
+end)
+local body_at = -1
+if body_in then
+  body_at = 0
+  for k = 1, n do
+    if items[k].z > 0 then body_at = k end
+  end
+end
+
+-- キャンバス: 全随伴と本体が収まる大きさ。随伴の画像と偶奇をそろえる（半画素のにじみを避ける）
+local ext_x, ext_y
+if turn then
+  local d = math.sqrt(cw * cw + ch * ch) * 0.5 * zoom_v
+  ext_x, ext_y = d, d
+else
+  ext_x, ext_y = cw * 0.5 * zoom_v, ch * 0.5 * zoom_v
+end
+-- 縮めるだけなので、大きさは 100% の範囲で見積もればよい（軌道の広がりは傾きで決まる）
+local reach_x = math.sqrt((cp_rx * cty) ^ 2 + (cp_ry * stx * sty) ^ 2)
+local reach_y = math.abs(cp_ry * ctx)
+local pad_x = math.max(0, math.ceil(reach_x + ext_x - cw * 0.5))
+local pad_y = math.max(0, math.ceil(reach_y + ext_y - ch * 0.5))
+if body_in then
+  pad_x = math.max(pad_x, math.ceil((bw - cw) * 0.5))
+  pad_y = math.max(pad_y, math.ceil((bh - ch) * 0.5))
+end
+local lim = obj.getinfo("image_max")
+local cv_w = math.min(cw + 2 * pad_x, lim)
+local cv_h = math.min(ch + 2 * pad_y, lim)
+
+local params = {cv_w, cv_h, cw, ch, bw, bh, n, body_at, zoom_v, alpha, 0, 0}
+for k = 1, MAX_N do
+  local it = items[k]
+  if it then
+    params[#params + 1] = it.x
+    params[#params + 1] = it.y
+    params[#params + 1] = it.c
+    params[#params + 1] = it.s
+  else
+    params[#params + 1] = 0
+    params[#params + 1] = 0
+    params[#params + 1] = 0
+    params[#params + 1] = 0
+  end
+end
+
+obj.clearbuffer("object", cv_w, cv_h)
+obj.pixelshader("cp_compose", "object", {"cache:cp_comp", "cache:cp_body"}, params)
+-- 取り込んだフィルタを、ここから後でもう一度走らせないために明示的に描く
+obj.draw(0, 0, 0, 1, 1, 0, 0, 0)

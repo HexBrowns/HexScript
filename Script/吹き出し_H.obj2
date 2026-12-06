@@ -1,0 +1,1517 @@
+-- HexBrowns Non-Commercial License 1.0
+--
+-- Copyright (c) 2026 HexBrowns
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy of this
+-- software and associated documentation files (the "Software"), to use, copy, modify,
+-- merge, publish and distribute the Software, as long as the Software and modified
+-- versions of it are not commercialized.
+--
+-- Commercializing means selling the Software or a modified version of it, or bundling
+-- it with a paid product or service.
+--
+-- Using the Software to produce videos, images and other works is permitted, including
+-- works for which the user receives payment or revenue.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+-- INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+-- PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+-- HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-- OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+-- SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--information:吹き出し_H v0.3.0 by HexBrowns
+--label:HexScript
+--object
+
+--group:文字
+--text@text:テキスト,吹き出し
+--font@font:フォント,
+--track@font_size:サイズ,1,500,48,1
+--color@text_col:文字色,0x000000
+--track@text_rot:文字の回転(度),-180,180,0,0.1
+--group
+
+--group:形
+--select@build:本体の作り方=0,自動=0,半自動=1,手動=2
+--select@shape:本体の形=0,楕円=0,角丸四角=1,多角形=2,雲=3,ギザギザ=4,波打ち=5
+--hide@shape:build>0
+--select@size_mode:大きさ=1,手動=0,文字に合わせる=1
+--hide@size_mode:build>0
+--track@body_w:幅(px),10,2000,480,1
+--hide@body_w:size_mode==1
+--hide@body_w:build>0
+--track@body_h:高さ(px),10,2000,260,1
+--hide@body_h:size_mode==1
+--hide@body_h:build>0
+--track@pad_x:余白X(px),0,500,30,1
+--hide@pad_x:size_mode==0
+--hide@pad_x:build>0
+--track@pad_y:余白Y(px),0,500,20,1
+--hide@pad_y:size_mode==0
+--hide@pad_y:build>0
+--track@corner:角の丸み(px),0,1000,40,1
+--hide@corner:shape<1
+--hide@corner:shape>1
+--hide@corner:build>0
+--track@sides:角数,3,12,7,1
+--hide@sides:shape<2
+--hide@sides:shape>2
+--hide@sides:build>0
+--track@irregular:不ぞろい(%),0,100,40,0.1
+--hide@irregular:shape<2
+--hide@irregular:build>0
+--track@bumps:山の数,3,30,9,1
+--hide@bumps:shape<3
+--hide@bumps:build>0
+--track@bump_depth:山の深さ(%),0,100,50,0.1
+--hide@bump_depth:shape<3
+--hide@bump_depth:build>0
+--track@shape_seed:形のシード,0,9999,0,1
+--hide@shape_seed:shape<2
+--hide@shape_seed:build>0
+--track@semi_n:半自動の点の数,3,32,8,1
+--hide@semi_n:build~=1
+--track@semi_smooth:なめらかさ(%),0,100,100,0.1
+--hide@semi_smooth:build~=1
+--track@man_n:手動の点の数,3,64,6,1
+--hide@man_n:build~=2
+--value@semi_pts:半自動の点,{}
+--hide@semi_pts
+--value@man_pts:手動の点,{}
+--hide@man_pts
+--group
+
+--group:位置
+--select@anchor:基準点=1,本体の中心=0,尻尾の先端=1,文字の中心=2
+--track@body_x:本体の位置X(px),-1500,1500,60,1
+--hide@body_x:build>0
+--track@body_y:本体の位置Y(px),-1500,1500,-190,1
+--hide@body_y:build>0
+--trackgroup@body_x,body_y:本体の位置
+--track@text_x:文字の位置X(px),-1000,1000,0,1
+--track@text_y:文字の位置Y(px),-1000,1000,0,1
+--trackgroup@text_x,text_y:文字の位置
+--group
+
+--group:尻尾
+--select@tail:尻尾の種類=1,なし=0,三角=1,泡=2,引き出し線=3,稲妻=4
+--track@tip_x:先端X(px),-1500,1500,0,1
+--hide@tip_x:tail==0
+--track@tip_y:先端Y(px),-1500,1500,0,1
+--hide@tip_y:tail==0
+--trackgroup@tip_x,tip_y:先端
+--select@root_pos:根元の位置=0,自動=0,アンカー指定=1
+--hide@root_pos:tail==0
+--track@root_x:根元X(px),-1500,1500,20,1
+--hide@root_x:tail==0
+--hide@root_x:root_pos==0
+--track@root_y:根元Y(px),-1500,1500,-62,1
+--hide@root_y:tail==0
+--hide@root_y:root_pos==0
+--trackgroup@root_x,root_y:根元
+--track@root_w:根元の幅(px),0,1000,50,1
+--hide@root_w:tail==0
+--hide@root_w:tail==3
+--track@root_shift:根元のずらし(度),-180,180,0,0.1
+--hide@root_shift:tail==0
+--hide@root_shift:root_pos==1
+--track@bend:曲がり(%),-100,100,0,0.1
+--hide@bend:tail==0
+--select@bend_kind:曲がり方=0,カーブ=0,折れ=1
+--hide@bend_kind:tail==0
+--hide@bend_kind:tail==4
+--track@tip_round:先端の丸み(px),0,200,0,0.1
+--hide@tip_round:tail==0
+--hide@tip_round:tail==2
+--hide@tip_round:tail==3
+--hide@tip_round:tail==4
+--track@seg:段数,2,6,3,1
+--hide@seg:tail==0
+--hide@seg:tail==1
+--hide@seg:tail==3
+--group
+
+--group:尻尾2,false
+--select@tail2:尻尾2の種類=0,なし=0,三角=1,泡=2,引き出し線=3,稲妻=4
+--track@tip2_x:尻尾2の先端X(px),-1500,1500,-160,1
+--hide@tip2_x:tail2==0
+--track@tip2_y:尻尾2の先端Y(px),-1500,1500,10,1
+--hide@tip2_y:tail2==0
+--trackgroup@tip2_x,tip2_y:尻尾2の先端
+--select@root_pos2:尻尾2の根元の位置=0,自動=0,アンカー指定=1
+--hide@root_pos2:tail2==0
+--track@root2_x:尻尾2の根元X(px),-1500,1500,-60,1
+--hide@root2_x:tail2==0
+--hide@root2_x:root_pos2==0
+--track@root2_y:尻尾2の根元Y(px),-1500,1500,-62,1
+--hide@root2_y:tail2==0
+--hide@root2_y:root_pos2==0
+--trackgroup@root2_x,root2_y:尻尾2の根元
+--track@root_w2:尻尾2の根元の幅(px),0,1000,50,1
+--hide@root_w2:tail2==0
+--hide@root_w2:tail2==3
+--track@root_shift2:尻尾2の根元のずらし(度),-180,180,0,0.1
+--hide@root_shift2:tail2==0
+--hide@root_shift2:root_pos2==1
+--track@bend2:尻尾2の曲がり(%),-100,100,0,0.1
+--hide@bend2:tail2==0
+--select@bend_kind2:尻尾2の曲がり方=0,カーブ=0,折れ=1
+--hide@bend_kind2:tail2==0
+--hide@bend_kind2:tail2==4
+--track@tip_round2:尻尾2の先端の丸み(px),0,200,0,0.1
+--hide@tip_round2:tail2==0
+--hide@tip_round2:tail2==2
+--hide@tip_round2:tail2==3
+--hide@tip_round2:tail2==4
+--track@seg2:尻尾2の段数,2,6,3,1
+--hide@seg2:tail2==0
+--hide@seg2:tail2==1
+--hide@seg2:tail2==3
+--group
+
+--group:尻尾3,false
+--select@tail3:尻尾3の種類=0,なし=0,三角=1,泡=2,引き出し線=3,稲妻=4
+--track@tip3_x:尻尾3の先端X(px),-1500,1500,160,1
+--hide@tip3_x:tail3==0
+--track@tip3_y:尻尾3の先端Y(px),-1500,1500,10,1
+--hide@tip3_y:tail3==0
+--trackgroup@tip3_x,tip3_y:尻尾3の先端
+--select@root_pos3:尻尾3の根元の位置=0,自動=0,アンカー指定=1
+--hide@root_pos3:tail3==0
+--track@root3_x:尻尾3の根元X(px),-1500,1500,100,1
+--hide@root3_x:tail3==0
+--hide@root3_x:root_pos3==0
+--track@root3_y:尻尾3の根元Y(px),-1500,1500,-62,1
+--hide@root3_y:tail3==0
+--hide@root3_y:root_pos3==0
+--trackgroup@root3_x,root3_y:尻尾3の根元
+--track@root_w3:尻尾3の根元の幅(px),0,1000,50,1
+--hide@root_w3:tail3==0
+--hide@root_w3:tail3==3
+--track@root_shift3:尻尾3の根元のずらし(度),-180,180,0,0.1
+--hide@root_shift3:tail3==0
+--hide@root_shift3:root_pos3==1
+--track@bend3:尻尾3の曲がり(%),-100,100,0,0.1
+--hide@bend3:tail3==0
+--select@bend_kind3:尻尾3の曲がり方=0,カーブ=0,折れ=1
+--hide@bend_kind3:tail3==0
+--hide@bend_kind3:tail3==4
+--track@tip_round3:尻尾3の先端の丸み(px),0,200,0,0.1
+--hide@tip_round3:tail3==0
+--hide@tip_round3:tail3==2
+--hide@tip_round3:tail3==3
+--hide@tip_round3:tail3==4
+--track@seg3:尻尾3の段数,2,6,3,1
+--hide@seg3:tail3==0
+--hide@seg3:tail3==1
+--hide@seg3:tail3==3
+--group
+
+--group:縁と塗り
+--track@line_w:縁の太さ(px),0,100,6,0.1
+--color@line_col:縁の色,0x000000
+--select@edge_kind:縁の種類=0,均一=0,強弱=1
+--track@edge_amt:強弱の強さ(%),0,100,60,0.1
+--hide@edge_amt:edge_kind==0
+--track@edge_seed:強弱のシード,0,9999,0,1
+--hide@edge_seed:edge_kind==0
+--color@fill_col:塗りの色,0xffffff
+--track@fill_alpha:塗りの透明度(%),0,100,0,0.1
+--select@gaps:縁の隙間=0,なし=0,1=1,2=2,3=3,4=4
+--select@gap_pos:隙間の位置=0,全体=0,角のみ=1
+--hide@gap_pos:gaps==0
+--track@gap_len:隙間の長さ(px),0,500,24,0.1
+--hide@gap_len:gaps==0
+--track@gap_shift:隙間のずらし(%),0,100,0,0.1
+--hide@gap_shift:gaps==0
+--track@gap_seed:隙間のシード,0,9999,0,1
+--hide@gap_seed:gaps==0
+--group
+
+--group:手描き風,false
+--track@wobble:揺らぎ(px),0,50,0,0.1
+--track@wobble_len:揺らぎの波長(px),10,1000,120,1
+--track@wobble_seed:揺らぎのシード,0,9999,0,1
+--select@boil:ボイル=0,なし=0,2コマ=2,3コマ=3,4コマ=4
+--group
+
+--group:文字の体裁,false
+--select@deco:文字装飾=0,標準文字=0,影付き文字=1,影付き文字(薄)=2,縁取り文字=3,縁取り文字(細)=4,縁取り文字(太)=5,縁取り文字(角)=6
+--color@edge_col:影・縁色,0xffffff
+--check@bold:太字,0
+--track@char_sp:字間,-100,100,0,1
+--track@line_sp:行間,-100,100,0,1
+--select@align:文字揃え=1,左=0,中央=1,右=2,縦書(上)=3,縦書(中)=4
+--group
+
+--[[
+漫画の吹き出しを SDF（符号付き距離）で描く。輪郭は Lua で閉じた多角形の頂点列にして渡し、
+シェーダーは「多角形（泡は円）までの符号付き距離」だけを計算する（本体と尻尾の min で一体の縁取りになる）。
+文字は本体が描く（obj.load("text")）ので、そのまま乗算済みで重なる。
+
+  ・座標はすべて「物の座標」（px、y は下向き、オブジェクト位置が原点）。基準点を選ぶと、その点がオブジェクト位置に来る
+  ・キャンバスは本体・尻尾・回した文字の外接矩形（幅・高さは偶数）。obj.cx / obj.cy を基準点に合わせる
+  ・尻尾は 3 本まで。先端（収束する点）と根元（生やす位置。自動なら先端の向き）を、編集画面のアンカーで動かせる。
+    基準点が先端のときは尻尾 1 の先端が原点に固定されるので、先端の代わりに本体の位置のアンカーを出す
+  ・縁の強弱（ペン入れ風）は、本体の頂点ごとの縁の太さの倍率（頂点の w 成分）で表す
+  ・本体の作り方は 自動 / 半自動 / 手動。半自動は要所の点（アンカー）の間を閉じた曲線で補い、手動は点を順に直線で結ぶ。
+    点の基準（原点）は有効な点の外接矩形の中心で、尻尾の先端・根元の座標もその点からの相対位置で扱う
+  ・縁の隙間の位置は 全体（等間隔の目標位置）か 角のみ（本体の角に置く。角が足りないときは全体と同じ位置）
+  ・影・集中線・記号・グラデーション・二重縁などは別の効果の重ね掛けで足りるので入れない
+
+仕様: AI/specifications/20261106_吹き出し_H_spec.md
+]]
+
+--[[pixelshader@ps_fukidashi_h:
+cbuffer constant0 : register(b0) {
+    float4 fill_col;     // 0-3     塗りの色 (ストレート rgb) + 不透明度
+    float4 line_col;     // 4-7     縁の色 (rgb) + 1
+    float4 gap_s;        // 8-11    隙間の中心の縁沿い位置 (使わない分は -1e6)
+    float4 counts;       // 12-15   本体の頂点数, 尻尾 1, 2, 3 の頂点数（泡は円の数）
+    float4 kinds;        // 16-19   尻尾 1, 2, 3 の表現 (0 = 多角形, 1 = 円の列), 0
+    float4 vtx[256];     // 20-1043 (x, y, 縁沿い累積長 または 円の半径, 縁の太さの倍率)。本体 → 尻尾 1 → 2 → 3 の順
+    float2 origin;       // 1044-1045 基準点系でのキャンバス左上
+    float line_w;        // 1046    縁の太さ (px)
+    float gap_half;      // 1047    隙間の長さの半分 (px)
+    float perimeter;     // 1048    本体の外周 (px)
+};
+
+float4 ps_fukidashi_h(float4 pos : SV_Position) : SV_Target {
+    float2 p = origin + pos.xy;
+    int nb = (int)(counts.x + 0.5);
+
+    // 本体: 多角形までの符号付き距離と、最寄り点の縁沿い位置・縁の太さの倍率
+    float dm_b = 1.0e9;
+    float sg_b = 1.0;
+    float s_b = 0.0;
+    float wm_b = 1.0;
+    [loop]
+    for (int i = 0; i < nb; ++i) {
+        float4 va = vtx[i];
+        float4 vb = vtx[(i + 1 < nb) ? (i + 1) : 0];
+        float2 e = vb.xy - va.xy;
+        float2 w = p - va.xy;
+        float el = dot(e, e);
+        float t = saturate(dot(w, e) / max(el, 1.0e-6));
+        float2 q = w - e * t;
+        float d2 = dot(q, q);
+        if (d2 < dm_b) {
+            dm_b = d2;
+            s_b = va.z + t * sqrt(el);
+            wm_b = lerp(va.w, vb.w, t);
+        }
+        bool3 c = bool3(p.y >= va.y, p.y < vb.y, e.x * w.y > e.y * w.x);
+        if (all(c) || all(!c)) {
+            sg_b = -sg_b;
+        }
+    }
+
+    // 尻尾 3 本: 多角形（同じ計算。縁沿い位置は使わない）か円の列（中心と半径）
+    float d_t = 1.0e9;
+    float wm_t = 1.0;
+    int st = nb;
+    [loop]
+    for (int k = 0; k < 3; ++k) {
+        int nk = (int)(counts[k + 1] + 0.5);
+        bool is_circ = kinds[k] > 0.5;
+        float dm_k = 1.0e9;
+        float sg_k = 1.0;
+        float dc_k = 1.0e9;
+        float wm_k = 1.0;
+        [loop]
+        for (int j = 0; j < nk; ++j) {
+            float4 ta = vtx[st + j];
+            if (is_circ) {
+                float dcj = length(p - ta.xy) - ta.z;
+                if (dcj < dc_k) {
+                    dc_k = dcj;
+                    wm_k = ta.w;
+                }
+            } else {
+                float4 tb = vtx[st + ((j + 1 < nk) ? (j + 1) : 0)];
+                float2 te = tb.xy - ta.xy;
+                float2 tw = p - ta.xy;
+                float tl = dot(te, te);
+                float tt = saturate(dot(tw, te) / max(tl, 1.0e-6));
+                float2 tq = tw - te * tt;
+                float td2 = dot(tq, tq);
+                if (td2 < dm_k) {
+                    dm_k = td2;
+                    wm_k = lerp(ta.w, tb.w, tt);
+                }
+                bool3 tc = bool3(p.y >= ta.y, p.y < tb.y, te.x * tw.y > te.y * tw.x);
+                if (all(tc) || all(!tc)) {
+                    sg_k = -sg_k;
+                }
+            }
+        }
+        float dk = is_circ ? dc_k : (sg_k * sqrt(dm_k));
+        if (nk > 0 && dk < d_t) {
+            d_t = dk;
+            wm_t = wm_k;
+        }
+        st = st + nk;
+    }
+
+    float d_b = sg_b * sqrt(dm_b);
+    float d = min(d_b, d_t);
+    float wm = (d_b <= d_t) ? wm_b : wm_t;
+
+    // 縁: 輪郭の中心に置く。隙間は本体が最寄りのときだけ切る（塗りは切らない）
+    float sa = (line_w > 0.0) ? saturate(0.5 + line_w * wm * 0.5 - abs(d)) : 0.0;
+    if (d_b <= d_t) {
+        float4 sv = float4(s_b, s_b, s_b, s_b);
+        float4 ds = abs(sv - gap_s);
+        ds = min(ds, abs(perimeter - ds));
+        float4 gk = saturate(ds - gap_half + 0.5);
+        sa *= gk.x * gk.y * gk.z * gk.w;
+    }
+
+    float fa = saturate(0.5 - d) * fill_col.w;
+    float3 rgb = line_col.rgb * sa + fill_col.rgb * (fa * (1.0 - sa));
+    float a = sa + fa * (1.0 - sa);
+    return float4(rgb, a);   // Premultiplied Alpha
+}
+]]
+
+local pi, floor, max, min, abs, sin, cos, sqrt = math.pi, math.floor, math.max, math.min, math.abs, math.sin, math.cos, math.sqrt
+local G = {}
+
+-- 同じ内容の警告を繰り返し出さない（内容が変わったときだけ 1 回）
+function G.warn(msg)
+  local key = "吹き出し_H:warn:" .. tostring(obj.id)
+  if global == nil or global[key] ~= msg then
+    print("@warn", msg)
+    if global ~= nil then global[key] = msg end
+  end
+end
+
+-- 自前の整数ハッシュ → [0,1)。obj.rand は机上で再現できないので使わない
+function G.hash(s, i)
+  local h = bit.band(s * 1619 + i * 31337 + 1013, 0xffffff)
+  for _ = 1, 3 do
+    h = bit.bxor(h, bit.rshift(h, 7))
+    h = bit.band(h * 73244475 + 12345, 0xffffff)
+    h = bit.bxor(h, bit.rshift(h, 11))
+  end
+  return h / 16777216
+end
+
+-- 周期値ノイズ（-1〜1）。x は 0〜K の周期座標
+function G.noise(seed, K, x)
+  local k = floor(x)
+  local f = x - k
+  f = f * f * (3 - 2 * f)
+  local a = G.hash(seed, k % K) * 2 - 1
+  local b = G.hash(seed, (k + 1) % K) * 2 - 1
+  return a + (b - a) * f
+end
+
+-- 頂点の予算: 本体 148 点以下、尻尾 1 本 36 点以下（合計 256）
+function G.ellipse(a, b)
+  local per = pi * (3 * (a + b) - sqrt((3 * a + b) * (a + 3 * b)))
+  local n = max(48, min(140, floor(per / 6)))
+  local pts = {}
+  for k = 0, n - 1 do
+    local t = 2 * pi * k / n
+    pts[#pts + 1] = { a * cos(t), b * sin(t) }
+  end
+  return pts
+end
+
+function G.rrect(a, b, r)
+  r = min(r, a, b)
+  if r < 0.5 then
+    return { { a, -b }, { a, b }, { -a, b }, { -a, -b } }
+  end
+  local pts = {}
+  local cs = { { a - r, -b + r, -pi / 2 }, { a - r, b - r, 0 }, { -a + r, b - r, pi / 2 }, { -a + r, -b + r, pi } }
+  for _, c in ipairs(cs) do
+    for j = 0, 7 do
+      local t = c[3] + (pi / 2) * j / 7
+      pts[#pts + 1] = { c[1] + r * cos(t), c[2] + r * sin(t) }
+    end
+  end
+  return pts
+end
+
+-- 楕円に外接する N 角形。不ぞろいは角度と半径にだけ効かせる（角度は単調増加で単純多角形）
+function G.polygon(a, b, N, u, seed)
+  local phi0 = -pi / 2 + pi / N + (G.hash(seed, 0) - 0.5) * u * 2 * pi / N
+  local rho = 1 / cos(pi / N)
+  local pts = {}
+  for k = 0, N - 1 do
+    local h = G.hash(seed, 1 + k * 2)
+    local h2 = G.hash(seed, 2 + k * 2)
+    local t = phi0 + 2 * pi * (k + (h - 0.5) * u * 0.6) / N
+    local rr = rho * (1 + (h2 - 0.5) * u * 0.3)
+    pts[#pts + 1] = { a * rr * cos(t), b * rr * sin(t) }
+  end
+  return pts
+end
+
+-- 楕円上の n 点を外向きの円弧でつなぐ。弧の高さ = 深さ × 弦 / 2（深さ 100% で半円）
+function G.cloud(a, b, n, u, depth, seed)
+  local base = {}
+  for k = 0, n - 1 do
+    local t = -pi / 2 + 2 * pi * (k + (G.hash(seed, 1 + k) - 0.5) * u * 0.6) / n
+    base[k + 1] = { a * cos(t), b * sin(t) }
+  end
+  local m = max(3, floor(140 / n))
+  local pts = {}
+  for k = 1, n do
+    local p, q = base[k], base[k % n + 1]
+    local ex, ey = q[1] - p[1], q[2] - p[2]
+    local c = sqrt(ex * ex + ey * ey)
+    local s = depth * c / 2
+    if c < 1e-6 or s < 1e-3 then
+      pts[#pts + 1] = { p[1], p[2] }
+    else
+      local tx, ty = ex / c, ey / c
+      local nx, ny = ty, -tx
+      local R = (s * s + c * c / 4) / (2 * s)
+      local beta = math.asin(min(1, c / 2 / R))
+      local cx0 = (p[1] + q[1]) / 2 - nx * (R - s)
+      local cy0 = (p[2] + q[2]) / 2 - ny * (R - s)
+      for j = 0, m - 1 do
+        local al = -beta + 2 * beta * j / m
+        pts[#pts + 1] = {
+          cx0 + R * (sin(al) * tx + cos(al) * nx),
+          cy0 + R * (sin(al) * ty + cos(al) * ny),
+        }
+      end
+    end
+  end
+  return pts
+end
+
+-- ギザギザ: 山の先 n 個と、隣の先の間の谷 n 個（頂点 2n）。角度は単調増加で星形の単純多角形。
+-- 谷の半径係数は、谷だけの 2n 角形が楕円に外接する値 1/cos(π/2n)（不ぞろい 0）。不ぞろいで角度の間隔が開いたときは、
+-- いちばん開いた頂点どうしの弦も楕円の外に出るように 1/cos(最大の角度差/2) まで上げる（楕円が必ず内側に入る）
+function G.spiky(a, b, n, u, depth, seed)
+  local tk = {}
+  for k = 0, n - 1 do
+    tk[k + 1] = -pi / 2 + 2 * pi * (k + (G.hash(seed, 1 + k) - 0.5) * u * 0.5) / n
+  end
+  local ang, isp = {}, {}
+  for k = 1, n do
+    local t0 = tk[k]
+    local t1 = (k < n) and tk[k + 1] or (tk[1] + 2 * pi)
+    ang[#ang + 1] = t0
+    isp[#isp + 1] = k
+    ang[#ang + 1] = (t0 + t1) / 2 + (G.hash(seed, 101 + k) - 0.5) * u * 0.3 * (t1 - t0)
+    isp[#isp + 1] = 0
+  end
+  local m = #ang
+  local gmax = 0
+  for i = 1, m do
+    local nx_ = (i < m) and ang[i + 1] or (ang[1] + 2 * pi)
+    gmax = max(gmax, nx_ - ang[i])
+  end
+  local Rv = 1 / cos(max(pi / (2 * n), min(gmax / 2, 1.5)))
+  local pts = {}
+  for i = 1, m do
+    local R = Rv
+    if isp[i] > 0 then
+      R = Rv * (1 + depth * 0.6 * (1 + (G.hash(seed, 201 + isp[i]) - 0.5) * u))
+    end
+    pts[#pts + 1] = { a * R * cos(ang[i]), b * R * sin(ang[i]) }
+  end
+  return pts
+end
+
+-- 波打ち: 楕円の半径に n 周期の波を重ねる。r = 1 + A (0.5 + 0.5 sin(nθ + φ))、A = 深さ × 0.3（最小の r は 1 で、楕円が内側に入る）
+function G.wave(a, b, n, u, depth, seed)
+  local m = max(96, min(144, n * 12))
+  local amp = depth * 0.3
+  local pts = {}
+  for k = 0, m - 1 do
+    local th = 2 * pi * k / m
+    local ph = u * 1.2 * G.noise(seed, n, th / (2 * pi) * n)
+    local r = 1 + amp * (0.5 + 0.5 * sin(n * th + ph))
+    pts[#pts + 1] = { a * r * cos(th), b * r * sin(th) }
+  end
+  return pts
+end
+
+-- 向きをそろえる（shoelace が正 = y 下向きで時計回り）
+function G.orient(pts)
+  local n, area = #pts, 0
+  for i = 1, n do
+    local p, q = pts[i], pts[i % n + 1]
+    area = area + p[1] * q[2] - q[1] * p[2]
+  end
+  if area < 0 then
+    local r = {}
+    for i = n, 1, -1 do r[#r + 1] = pts[i] end
+    return r
+  end
+  return pts
+end
+
+-- 各頂点の累積長 s（0 始まり）と外周 P
+function G.metrics(pts)
+  local sv, acc, n = {}, 0, #pts
+  for i = 1, n do
+    sv[i] = acc
+    local p, q = pts[i], pts[i % n + 1]
+    local dx, dy = q[1] - p[1], q[2] - p[2]
+    acc = acc + sqrt(dx * dx + dy * dy)
+  end
+  return sv, acc
+end
+
+-- 揺らぎ: 長い辺を分け（元の頂点は残す）、頂点法線の方向に周期ノイズで動かす
+function G.wobble(pts, amp, lam, seed, maxn)
+  local n = #pts
+  local s0, P0 = G.metrics(pts)
+  if P0 < 1e-6 then return pts end
+  local budget = maxn - n
+  local sp = (budget > 0) and max(lam / 5, 4) or 1e9
+  for _ = 1, 12 do
+    local extra = 0
+    for i = 1, n do
+      local len = (s0[i + 1] or P0) - s0[i]
+      extra = extra + max(0, math.ceil(len / sp) - 1)
+    end
+    if extra <= budget then break end
+    sp = sp * max(1.05, extra / max(budget, 1) * 1.02)
+  end
+  local out, so = {}, {}
+  for i = 1, n do
+    local a, b = pts[i], pts[i % n + 1]
+    local len = (s0[i + 1] or P0) - s0[i]
+    local m = math.ceil(len / sp)
+    out[#out + 1] = a
+    so[#so + 1] = s0[i]
+    for k = 1, m - 1 do
+      out[#out + 1] = { a[1] + (b[1] - a[1]) * k / m, a[2] + (b[2] - a[2]) * k / m }
+      so[#so + 1] = s0[i] + len * k / m
+    end
+  end
+  local N2 = #out
+  local K = max(1, floor(P0 / lam + 0.5))
+  local res = {}
+  for j = 1, N2 do
+    local pr, cu, nx_ = out[(j - 2) % N2 + 1], out[j], out[j % N2 + 1]
+    local e1x, e1y = cu[1] - pr[1], cu[2] - pr[2]
+    local e2x, e2y = nx_[1] - cu[1], nx_[2] - cu[2]
+    local l1 = max(sqrt(e1x * e1x + e1y * e1y), 1e-9)
+    local l2 = max(sqrt(e2x * e2x + e2y * e2y), 1e-9)
+    local nxv, nyv = e1y / l1 + e2y / l2, -(e1x / l1 + e2x / l2)
+    local nl = sqrt(nxv * nxv + nyv * nyv)
+    if nl < 1e-6 then nxv, nyv, nl = e2y / l2, -e2x / l2, 1 end
+    local v = amp * G.noise(seed, K, so[j] / P0 * K)
+    res[j] = { cu[1] + nxv / nl * v, cu[2] + nyv / nl * v }
+  end
+  return res
+end
+
+-- 長い辺を等分する（元の頂点は残す）。全体で maxn 点以下。縁の強弱で、頂点の少ない形（角丸四角など）にも倍率の変化を出すため
+function G.split(pts, step, maxn)
+  local n = #pts
+  local lens = {}
+  for i = 1, n do
+    local a, b = pts[i], pts[i % n + 1]
+    local dx, dy = b[1] - a[1], b[2] - a[2]
+    lens[i] = sqrt(dx * dx + dy * dy)
+  end
+  local sp = step
+  local extra = 0
+  for _ = 1, 16 do
+    extra = 0
+    for i = 1, n do extra = extra + max(0, math.ceil(lens[i] / sp) - 1) end
+    if n + extra <= maxn then break end
+    sp = sp * 1.25
+  end
+  if n + extra > maxn then return pts end
+  local out = {}
+  for i = 1, n do
+    local a, b = pts[i], pts[i % n + 1]
+    local m = math.ceil(lens[i] / sp)
+    out[#out + 1] = a
+    for k = 1, m - 1 do
+      out[#out + 1] = { a[1] + (b[1] - a[1]) * k / m, a[2] + (b[2] - a[2]) * k / m }
+    end
+  end
+  return out
+end
+
+-- 縁沿い長さ s の点
+function G.pt_at(pts, sv, P, s)
+  s = s % P
+  local n = #pts
+  for i = n, 1, -1 do
+    if sv[i] <= s then
+      local a, b = pts[i], pts[i % n + 1]
+      local len = (sv[i + 1] or P) - sv[i]
+      local t = (len > 1e-9) and ((s - sv[i]) / len) or 0
+      return a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t
+    end
+  end
+  return pts[1][1], pts[1][2]
+end
+
+-- 縁沿い長さ s での、頂点ごとの値 wv の補間（pt_at と同じ補間）
+function G.wm_at(sv, wv, P, s)
+  s = s % P
+  local n = #sv
+  for i = n, 1, -1 do
+    if sv[i] <= s then
+      local len = (sv[i + 1] or P) - sv[i]
+      local t = (len > 1e-9) and ((s - sv[i]) / len) or 0
+      return wv[i] + (wv[i % n + 1] - wv[i]) * t
+    end
+  end
+  return wv[1]
+end
+
+function G.inside(pts, x, y)
+  local n, ins = #pts, false
+  for i = 1, n do
+    local a, b = pts[i], pts[i % n + 1]
+    if (a[2] > y) ~= (b[2] > y) and x < (b[1] - a[1]) * (y - a[2]) / (b[2] - a[2]) + a[1] then
+      ins = not ins
+    end
+  end
+  return ins
+end
+
+-- 点 (x, y) に最も近い縁の、縁沿い位置
+function G.nearest_s(pts, sv, x, y)
+  local n, best, bs = #pts, 1e30, 0
+  for i = 1, n do
+    local a, b = pts[i], pts[i % n + 1]
+    local ex, ey = b[1] - a[1], b[2] - a[2]
+    local el = ex * ex + ey * ey
+    local t = (el > 1e-12) and min(max(((x - a[1]) * ex + (y - a[2]) * ey) / el, 0), 1) or 0
+    local qx, qy = x - (a[1] + ex * t), y - (a[2] + ey * t)
+    local d2 = qx * qx + qy * qy
+    if d2 < best then
+      best, bs = d2, sv[i] + t * sqrt(el)
+    end
+  end
+  return bs
+end
+
+-- 尻尾（kind: 1 三角 / 2 泡 / 3 引き出し線 / 4 稲妻）。描けないときは nil
+-- o: root_w, shift, bend, bend_kind(0 カーブ / 1 折れ), round, seg, lw(縁の太さ), rx, ry
+-- rx, ry を渡すと、根元はその点に最も近い縁の位置（渡さないときは本体の中心から先端の向きに延ばした線が縁を出る位置）
+-- wmv: 本体の頂点ごとの縁の倍率（根元の縁沿い位置 sX での倍率を、三角・引き出し線・稲妻の全頂点に使う。泡は 1）
+-- 戻り値: { circ = 円の列か, pts = 頂点列 または 円 {cx, cy, r} の列, sX, hw, wm }
+function G.tail_geom(body, sv, P, kind, tx, ty, o, wmv)
+  if kind < 1 or kind > 4 or P <= 1e-6 then return nil end
+  if G.inside(body, tx, ty) then return nil end
+  local n = #body
+  local tbest, sX = nil, nil
+  if o.rx ~= nil then
+    sX = G.nearest_s(body, sv, o.rx, o.ry)
+  else
+    local al = math.atan2(ty, tx) + o.shift * pi / 180
+    local dx, dy = cos(al), sin(al)
+    for i = 1, n do
+      local a, b = body[i], body[i % n + 1]
+      local ex, ey = b[1] - a[1], b[2] - a[2]
+      local den = dx * ey - dy * ex
+      if abs(den) > 1e-9 then
+        local t = (a[1] * ey - a[2] * ex) / den
+        local u = (a[1] * dy - a[2] * dx) / den
+        if t > 1e-6 and u >= -1e-9 and u <= 1 + 1e-9 and (tbest == nil or t > tbest) then
+          tbest = t
+          sX = sv[i] + u * sqrt(ex * ex + ey * ey)
+        end
+      end
+    end
+  end
+  if sX == nil then return nil end
+  local wm = 1
+  if wmv ~= nil and kind ~= 2 then wm = G.wm_at(sv, wmv, P, sX) end
+  local lw = o.lw * wm
+  local hw = (kind == 3) and 0 or min(o.root_w / 2, P / 4)
+  local b1x, b1y = G.pt_at(body, sv, P, sX - hw)
+  local b2x, b2y = G.pt_at(body, sv, P, sX + hw)
+  local mx, my = (b1x + b2x) / 2, (b1y + b2y) / 2
+  local vx, vy = tx - mx, ty - my
+  local L = sqrt(vx * vx + vy * vy)
+  if L < 2 then return nil end
+  local kx = (mx + tx) / 2 + (-vy / L) * (o.bend / 100) * 0.5 * L
+  local ky = (my + ty) / 2 + (vx / L) * (o.bend / 100) * 0.5 * L
+  local r = (kind == 1) and min(max(o.round, 0), 0.45 * L) or 0
+  local fx, fy = tx - kx, ty - ky
+  local fl = sqrt(fx * fx + fy * fy)
+  if fl < 1e-6 then fx, fy, fl = vx, vy, L end
+  local ux, uy = fx / fl, fy / fl
+  local exx, eyy = tx - ux * r, ty - uy * r
+  local nx, ny = -uy, ux
+  if nx * (b1x - mx) + ny * (b1y - my) < 0 then nx, ny = -nx, -ny end
+  local bk = o.bend_kind
+
+  local function center(t)
+    if bk == 1 then
+      if t <= 0.5 then
+        local f = t * 2
+        return mx + (kx - mx) * f, my + (ky - my) * f
+      end
+      local f = t * 2 - 1
+      return kx + (exx - kx) * f, ky + (eyy - ky) * f
+    end
+    local q = 1 - t
+    return q * q * mx + 2 * q * t * kx + t * t * exx, q * q * my + 2 * q * t * ky + t * t * eyy
+  end
+  local function inward(bx, by)
+    local d = sqrt(bx * bx + by * by)
+    if d < 1e-6 then return bx, by end
+    local ov = min(lw * 1.5 + 3, d / 2)
+    return bx - bx / d * ov, by - by / d * ov
+  end
+
+  local out = {}
+  if kind == 1 then
+    -- 三角
+    local x, y = inward(b1x, b1y)
+    out[#out + 1] = { x, y }
+    out[#out + 1] = { b1x, b1y }
+    for j = 1, 12 do
+      local t = j / 12
+      local cx, cy = center(t)
+      out[#out + 1] = { cx + (b1x - mx) * (1 - t) + nx * r * t, cy + (b1y - my) * (1 - t) + ny * r * t }
+    end
+    if r > 0 then
+      for j = 1, 7 do
+        local ph = pi * j / 8
+        out[#out + 1] = { exx + r * (nx * cos(ph) + ux * sin(ph)), eyy + r * (ny * cos(ph) + uy * sin(ph)) }
+      end
+    end
+    for j = (r > 0) and 12 or 11, 1, -1 do
+      local t = j / 12
+      local cx, cy = center(t)
+      out[#out + 1] = { cx + (b2x - mx) * (1 - t) - nx * r * t, cy + (b2y - my) * (1 - t) - ny * r * t }
+    end
+    out[#out + 1] = { b2x, b2y }
+    x, y = inward(b2x, b2y)
+    out[#out + 1] = { x, y }
+    return { circ = false, pts = out, sX = sX, hw = hw, wm = wm }
+  elseif kind == 2 then
+    -- 泡: 根元から先端へ、だんだん小さくなる円を n 個。円どうし・円と本体は独立した縁（すき間 g > 0）
+    local cn = o.seg
+    local rmax = min(o.root_w / 2, 0.22 * L)
+    local rs, sum = {}, 0
+    for i = 1, cn do
+      rs[i] = max(rmax * (1 - 0.55 * (i - 1) / max(cn - 1, 1)), 1)
+      sum = sum + 2 * rs[i]
+    end
+    if sum > 0.65 * L then
+      local f = 0.65 * L / sum
+      for i = 1, cn do rs[i] = rs[i] * f end
+      sum = 0.65 * L
+    end
+    local g = (L - sum) / cn
+    local acc = 0
+    for i = 1, cn do
+      local si = i * g + acc + rs[i]
+      acc = acc + 2 * rs[i]
+      local cx, cy = center(min(si / L, 1))
+      if i == cn then
+        cx, cy = tx - ux * rs[i], ty - uy * rs[i]
+      else
+        -- 根元に近い円が本体に掛かるとき（先端が本体の接線に近い向きなど）は、縁から外へ離す。前の円とも 1px 以上離す
+        cx, cy = G.clear_body(body, cx, cy, rs[i] + 1, ux, uy)
+        local pv = out[#out]
+        if pv ~= nil then
+          local dx, dy = cx - pv[1], cy - pv[2]
+          local dl = sqrt(dx * dx + dy * dy)
+          local need = pv[3] + rs[i] + 1
+          if dl < need then
+            if dl > 1e-6 then dx, dy = dx / dl, dy / dl else dx, dy = ux, uy end
+            cx, cy = pv[1] + dx * need, pv[2] + dy * need
+          end
+        end
+      end
+      out[#out + 1] = { cx, cy, rs[i] }
+    end
+    return { circ = true, pts = out, sX = sX, hw = hw, wm = 1 }
+  elseif kind == 3 then
+    -- 引き出し線: 中心線の左右を 0.05px ずらした細い多角形（始点は縁の上。本体の内側へ食い込ませない）
+    local cs = {}
+    for j = 0, 10 do
+      local cx, cy = center(j / 10)
+      cs[j + 1] = { cx, cy }
+    end
+    local lf, rt = {}, {}
+    for j = 1, 11 do
+      local a, b = cs[max(j - 1, 1)], cs[min(j + 1, 11)]
+      local dx, dy = b[1] - a[1], b[2] - a[2]
+      local dl = sqrt(dx * dx + dy * dy)
+      if dl < 1e-9 then dx, dy, dl = ux, uy, 1 end
+      local qx, qy = -dy / dl, dx / dl
+      lf[j] = { cs[j][1] + qx * 0.05, cs[j][2] + qy * 0.05 }
+      rt[j] = { cs[j][1] - qx * 0.05, cs[j][2] - qy * 0.05 }
+    end
+    for j = 1, 11 do out[#out + 1] = lf[j] end
+    for j = 11, 1, -1 do out[#out + 1] = rt[j] end
+    return { circ = false, pts = out, sX = sX, hw = hw, wm = wm }
+  end
+  -- 稲妻: 軸（根元の中点 → 先端）を seg 等分し、点を軸から交互に横へずらした折れ線。左右は三角と同じ形（先端は 1 点）
+  local sn = o.seg
+  local axx, ayy = vx / L, vy / L
+  local qx, qy = -ayy, axx
+  local amp = 0.14 * L * (1 + abs(o.bend) / 100)
+  local sgn = (o.bend >= 0) and 1 or -1
+  local zg = { { mx, my } }
+  for i = 1, sn - 1 do
+    local f = i / sn
+    local off = ((i % 2 == 0) and 1 or -1) * sgn * amp * (1 - 0.4 * i / sn)
+    zg[i + 1] = { mx + vx * f + qx * off, my + vy * f + qy * off }
+  end
+  zg[sn + 1] = { tx, ty }
+  local x, y = inward(b1x, b1y)
+  out[#out + 1] = { x, y }
+  out[#out + 1] = { b1x, b1y }
+  for i = 1, sn - 1 do
+    local t = i / sn
+    out[#out + 1] = { zg[i + 1][1] + (b1x - mx) * (1 - t), zg[i + 1][2] + (b1y - my) * (1 - t) }
+  end
+  out[#out + 1] = { tx, ty }
+  for i = sn - 1, 1, -1 do
+    local t = i / sn
+    out[#out + 1] = { zg[i + 1][1] + (b2x - mx) * (1 - t), zg[i + 1][2] + (b2y - my) * (1 - t) }
+  end
+  out[#out + 1] = { b2x, b2y }
+  x, y = inward(b2x, b2y)
+  out[#out + 1] = { x, y }
+  return { circ = false, pts = out, sX = sX, hw = hw, wm = wm }
+end
+
+-- 点 (cx, cy) が本体の縁から外へ need 以上離れているか。足りないときは、縁から外へ need の位置を返す（泡が本体に掛からないように）
+function G.clear_body(body, cx, cy, need, ux, uy)
+  local n, best, qx, qy = #body, 1e30, 0, 0
+  for i = 1, n do
+    local a, b = body[i], body[i % n + 1]
+    local ex, ey = b[1] - a[1], b[2] - a[2]
+    local el = ex * ex + ey * ey
+    local t = (el > 1e-12) and min(max(((cx - a[1]) * ex + (cy - a[2]) * ey) / el, 0), 1) or 0
+    local rx_, ry_ = a[1] + ex * t, a[2] + ey * t
+    local d2 = (cx - rx_) * (cx - rx_) + (cy - ry_) * (cy - ry_)
+    if d2 < best then best, qx, qy = d2, rx_, ry_ end
+  end
+  local d = sqrt(best)
+  local inside = G.inside(body, cx, cy)
+  if (inside and -d or d) >= need then return cx, cy end
+  local dx, dy = ux, uy
+  if d > 1e-6 then
+    dx, dy = (cx - qx) / d, (cy - qy) / d
+    if inside then dx, dy = -dx, -dy end
+  end
+  return qx + dx * need, qy + dy * need
+end
+
+-- ---- 本体の作り方（半自動・手動）と隙間の角
+
+-- 配列（--value の座標列）をコピーする。表でなければ空
+function G.copy_arr(a)
+  local r = {}
+  if type(a) == "table" then
+    for i = 1, #a do r[i] = a[i] end
+  end
+  return r
+end
+
+function G.same_arr(a, b)
+  if #a ~= #b then return false end
+  for i = 1, #a do
+    if a[i] ~= b[i] then return false end
+  end
+  return true
+end
+
+-- 長さ 2n の数値列か
+function G.valid_flat(a, n)
+  if type(a) ~= "table" or #a ~= 2 * n then return false end
+  for i = 1, 2 * n do
+    local v = a[i]
+    if type(v) ~= "number" or v ~= v then return false end
+  end
+  return true
+end
+
+function G.to_pts(a)
+  local r = {}
+  for i = 1, floor(#a / 2) do r[i] = { a[2 * i - 1], a[2 * i] } end
+  return r
+end
+
+function G.flat(pts)
+  local r = {}
+  for i, p in ipairs(pts) do
+    r[2 * i - 1], r[2 * i] = p[1], p[2]
+  end
+  return r
+end
+
+-- 頂点 i での曲がり角（ラジアン。符号は向き）
+function G.turn(pts, i)
+  local n = #pts
+  local p, c, q = pts[(i - 2) % n + 1], pts[i], pts[i % n + 1]
+  local ax, ay = c[1] - p[1], c[2] - p[2]
+  local bx, by = q[1] - c[1], q[2] - c[2]
+  return math.atan2(ax * by - ay * bx, ax * bx + ay * by)
+end
+
+-- 点の数を n にする。増やすときは最も長い辺の中点に足し、減らすときは曲がり角の最も小さい頂点を消す（向き・順序は保つ）
+function G.resize_pts(pts, n)
+  local out = {}
+  for i, p in ipairs(pts) do out[i] = { p[1], p[2] } end
+  while #out < n do
+    local m, bi, bl = #out, 1, -1
+    for i = 1, m do
+      local a, b = out[i], out[i % m + 1]
+      local l = (b[1] - a[1]) * (b[1] - a[1]) + (b[2] - a[2]) * (b[2] - a[2])
+      if l > bl then bi, bl = i, l end
+    end
+    local a, b = out[bi], out[bi % m + 1]
+    table.insert(out, bi + 1, { (a[1] + b[1]) / 2, (a[2] + b[2]) / 2 })
+  end
+  while #out > n and #out > 3 do
+    local m, bi, bt = #out, 1, 1e30
+    for i = 1, m do
+      local t = abs(G.turn(out, i))
+      if t < bt then bi, bt = i, t end
+    end
+    table.remove(out, bi)
+  end
+  return out
+end
+
+-- 縁沿いに n 等分した点（keep が真で頂点数が n のときは頂点そのもの）
+function G.equal_pts(body, n, keep)
+  local out = {}
+  if keep and #body == n then
+    for i, p in ipairs(body) do out[i] = { p[1], p[2] } end
+    return out
+  end
+  local sv, P = G.metrics(body)
+  for k = 0, n - 1 do
+    local x, y = G.pt_at(body, sv, P, P * k / n)
+    out[k + 1] = { x, y }
+  end
+  return out
+end
+
+-- 有効な点（定数の座標系ではなく、アンカーの値と同じ枠の座標）。mode: 1 半自動 / 2 手動
+-- 保存された配列が長さ 2n の数値列ならそれを使う。そうでなければ初期の点:
+-- 3 点以上の多角形として読めれば n 点に増減し、読めなければ自動の形から作る（auto_fn）
+function G.eff_pts(mode, n, stored, auto_fn)
+  if G.valid_flat(stored, n) then return G.to_pts(stored) end
+  if type(stored) == "table" and #stored >= 6 and #stored % 2 == 0 and G.valid_flat(stored, floor(#stored / 2)) then
+    return G.resize_pts(G.to_pts(stored), n)
+  end
+  return auto_fn()
+end
+
+-- 連続する同じ点（距離 0.01px 未満）を除く
+function G.dedupe(pts)
+  local out = {}
+  for _, p in ipairs(pts) do
+    local q = out[#out]
+    if q == nil or (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]) >= 1e-4 then
+      out[#out + 1] = p
+    end
+  end
+  while #out > 1 do
+    local a, b = out[1], out[#out]
+    if (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]) < 1e-4 then
+      table.remove(out)
+    else
+      break
+    end
+  end
+  return out
+end
+
+-- 半自動の曲線: 閉じた Hermite 曲線。点 i の接線 m_i = τ (P(i+1) - P(i-1)) / 2、τ = なめらかさ / 100（τ = 0 は直線）。
+-- 区間ごとに k = min(8, floor(140 / n)) 点（区間の始点を含む = 点そのものが頂点列に入る。全体で 140 点以下）
+function G.spline(pts, smooth)
+  local n = #pts
+  local tau = smooth / 100
+  local k = min(8, floor(140 / n))
+  local out = {}
+  for i = 1, n do
+    local p0, p1 = pts[i], pts[i % n + 1]
+    local pm, p2 = pts[(i - 2) % n + 1], pts[(i + 1) % n + 1]
+    local m0x, m0y = tau * (p1[1] - pm[1]) / 2, tau * (p1[2] - pm[2]) / 2
+    local m1x, m1y = tau * (p2[1] - p0[1]) / 2, tau * (p2[2] - p0[2]) / 2
+    for j = 0, k - 1 do
+      local t = j / k
+      local t2, t3 = t * t, t * t * t
+      local h00, h10, h01, h11 = 2 * t3 - 3 * t2 + 1, t3 - 2 * t2 + t, -2 * t3 + 3 * t2, t3 - t2
+      out[#out + 1] = { h00 * p0[1] + h10 * m0x + h01 * p1[1] + h11 * m1x,
+                        h00 * p0[2] + h10 * m0y + h01 * p1[2] + h11 * m1y }
+    end
+  end
+  return out
+end
+
+-- 本体の角の縁沿い位置の一覧（最終の頂点列で調べる）。曲がり角が 45 度以上の頂点は、それだけで 1 つの角（位置は頂点そのもの）。
+-- 5 度以上 45 度未満で同じ向きに、外周の 1/16 以下の辺でつながる頂点の連なり（丸めた角）は、曲がりの合計が 45 度以上なら 1 つの角で、
+-- 位置は曲がり角で重み付けした縁沿い位置の平均（円弧の中央）。全部の頂点が 1 つの連なりになる形（楕円など）には角が無い
+function G.corners(pts, sv, P)
+  local n = #pts
+  local out = {}
+  if n < 3 or P <= 1e-6 then return out end
+  local lo, need = 5 * pi / 180, 45 * pi / 180
+  local th, sg, mem = {}, {}, {}
+  local function short(i)    -- 頂点 i から次の頂点への辺が、外周の 1/16 以下か（円弧の細かい辺だけをつなぐ）
+    return ((sv[i + 1] or P) - sv[i]) <= P / 16
+  end
+  for i = 1, n do
+    local t = G.turn(pts, i)
+    th[i], sg[i] = abs(t), (t >= 0) and 1 or -1
+    if th[i] >= need then out[#out + 1] = sv[i] end
+    mem[i] = th[i] >= lo and th[i] < need
+  end
+  local st
+  for i = 1, n do
+    local pv = (i - 2) % n + 1
+    if mem[i] and not (mem[pv] and sg[pv] == sg[i] and short(pv)) then
+      st = i
+      break
+    end
+  end
+  if st ~= nil then
+    local k = 0
+    while k < n do
+      local idx = (st - 1 + k) % n + 1
+      if mem[idx] then
+        local sign0, sum, ws = sg[idx], 0, 0
+        while k < n do
+          local id2 = (st - 1 + k) % n + 1
+          if not (mem[id2] and sg[id2] == sign0) then break end
+          if sum > 0 and not short((id2 - 2) % n + 1) then break end
+          local s = sv[id2] + (((st - 1 + k) >= n) and P or 0)
+          sum = sum + th[id2]
+          ws = ws + th[id2] * s
+          k = k + 1
+        end
+        if sum >= need then out[#out + 1] = (ws / sum) % P end
+      else
+        k = k + 1
+      end
+    end
+  end
+  table.sort(out)
+  return out
+end
+
+-- アンカーを動かしたかを見るための、位置の項目の比較
+function G.same_pos(a, b)
+  if a.bx ~= b.bx or a.by ~= b.by then return false end
+  if not G.same_arr(a.sp, b.sp) or not G.same_arr(a.mp, b.mp) then return false end
+  for k = 1, 3 do
+    if a.tx[k] ~= b.tx[k] or a.ty[k] ~= b.ty[k] or a.rx[k] ~= b.rx[k] or a.ry[k] ~= b.ry[k] then return false end
+  end
+  return true
+end
+
+do
+  local has_text = (text ~= nil) and ((tostring(text):gsub("%s", "")) ~= "")
+  local al = ({ 3, 4, 5, 12, 13 })[floor(align + 0.5) + 1] or 4
+  local fsz = max(1, floor(font_size + 0.5))
+  -- フォントの既定値は空。空のときは本体の既定（obj.getfont() の値。ユーザーの初期値。取れなければ空 = 既定の指定）を使う。
+  -- obj.getfont() は obj.setfont より前に読む
+  local fname = font
+  if fname == nil or fname == "" then fname = (obj.getfont()) or "" end
+  local function set_font()
+    obj.setfont(fname, fsz, floor(deco + 0.5), text_col, edge_col, bold == 1, false, char_sp, line_sp)
+  end
+
+  -- 1. 文字の大きさを測る
+  local tw, th = 0, 0
+  if has_text then
+    set_font()
+    local w_, h_ = obj.load("text.layout", text, 0, 0, al)
+    tw, th = w_ or 0, h_ or 0
+    if tw <= 0 or th <= 0 then has_text = false end
+  end
+  local rot = text_rot * pi / 180
+  local rw = abs(tw * cos(rot)) + abs(th * sin(rot))
+  local rh = abs(tw * sin(rot)) + abs(th * cos(rot))
+
+  -- 尻尾 1〜3 の設定（アンカーで動かない項目）。位置の項目（先端・根元・本体の位置）は read_pos で毎回読む
+  local TP = {
+    { kind = floor(tail + 0.5), root_pos = floor(root_pos + 0.5), root_w = root_w, shift = root_shift, bend = bend,
+      bend_kind = floor(bend_kind + 0.5), round = tip_round, seg = floor(seg + 0.5) },
+    { kind = floor(tail2 + 0.5), root_pos = floor(root_pos2 + 0.5), root_w = root_w2, shift = root_shift2, bend = bend2,
+      bend_kind = floor(bend_kind2 + 0.5), round = tip_round2, seg = floor(seg2 + 0.5) },
+    { kind = floor(tail3 + 0.5), root_pos = floor(root_pos3 + 0.5), root_w = root_w3, shift = root_shift3, bend = bend3,
+      bend_kind = floor(bend_kind3 + 0.5), round = tip_round3, seg = floor(seg3 + 0.5) },
+  }
+  -- 本体の作り方（自動 / 半自動 / 手動）と隙間の位置。layout が読む上位値を減らすため 1 つの表にまとめる
+  local MD = {
+    build = floor(build + 0.5), semi_n = floor(semi_n + 0.5), semi_smooth = semi_smooth,
+    man_n = floor(man_n + 0.5), gap_pos = floor(gap_pos + 0.5),
+  }
+  local function read_pos()
+    return {
+      bx = body_x, by = body_y,
+      tx = { tip_x, tip2_x, tip3_x }, ty = { tip_y, tip2_y, tip3_y },
+      rx = { root_x, root2_x, root3_x }, ry = { root_y, root2_y, root3_y },
+      sp = G.copy_arr(semi_pts), mp = G.copy_arr(man_pts),
+    }
+  end
+
+  -- 自動: 本体の形・大きさなどから輪郭（原点が本体の中心。向きをそろえた閉じた多角形）と幅・高さを作る
+  local function auto_outline()
+  local shp = floor(shape + 0.5)
+  local bw, bh = body_w, body_h
+  if floor(size_mode + 0.5) == 1 and has_text then
+    if shp == 1 then
+      bw = rw + 2 * pad_x + 2 * max(0, 0.293 * corner - pad_x)
+      bh = rh + 2 * pad_y + 2 * max(0, 0.293 * corner - pad_y)
+    else
+      bw = 1.41421356 * (rw + 2 * pad_x)
+      bh = 1.41421356 * (rh + 2 * pad_y)
+    end
+  end
+  bw, bh = max(bw, 4), max(bh, 4)
+  local body
+  if shp == 1 then
+    body = G.rrect(bw / 2, bh / 2, corner)
+  elseif shp == 2 then
+    body = G.polygon(bw / 2, bh / 2, floor(sides + 0.5), irregular / 100, floor(shape_seed))
+  elseif shp == 3 then
+    body = G.cloud(bw / 2, bh / 2, floor(bumps + 0.5), irregular / 100, bump_depth / 100, floor(shape_seed))
+  elseif shp == 4 then
+    body = G.spiky(bw / 2, bh / 2, floor(bumps + 0.5), irregular / 100, bump_depth / 100, floor(shape_seed))
+  elseif shp == 5 then
+    body = G.wave(bw / 2, bh / 2, floor(bumps + 0.5), irregular / 100, bump_depth / 100, floor(shape_seed))
+  else
+    body = G.ellipse(bw / 2, bh / 2)
+  end
+  return G.orient(body), bw, bh
+  end
+
+  -- 半自動・手動の有効な点（アンカーの値と同じ枠の座標。自動の形から作る初期の点は本体の位置を足す）
+  local function eff_points(pos)
+    local semi = MD.build == 1
+    local n = semi and MD.semi_n or MD.man_n
+    return G.eff_pts(MD.build, n, semi and pos.sp or pos.mp, function()
+      local b = auto_outline()
+      local pts = G.equal_pts(b, n, floor(shape + 0.5) == 2)
+      for _, p in ipairs(pts) do p[1], p[2] = p[1] + pos.bx, p[2] + pos.by end
+      return pts
+    end)
+  end
+
+  -- 2〜6. 輪郭・尻尾・隙間・基準点・キャンバスを作る。位置の項目は pos で受ける
+  -- （アンカーを動かした後の値で作り直せるように）
+  local function layout(pos)
+  local body, bw, bh
+  local bx, by = pos.bx, pos.by
+  if MD.build == 0 then
+    body, bw, bh = auto_outline()
+  else
+    -- 半自動・手動: 本体の基準は有効な点の外接矩形の中心。輪郭は点 - 基準
+    local pts = eff_points(pos)
+    local x0, y0, x1, y1 = 1e9, 1e9, -1e9, -1e9
+    for _, p in ipairs(pts) do
+      x0, x1 = min(x0, p[1]), max(x1, p[1])
+      y0, y1 = min(y0, p[2]), max(y1, p[2])
+    end
+    bx, by = (x0 + x1) / 2, (y0 + y1) / 2
+    local rel = {}
+    for i, p in ipairs(pts) do rel[i] = { p[1] - bx, p[2] - by } end
+    rel = G.dedupe(rel)
+    if #rel < 3 then
+      return { empty = true, bx = bx, by = by, ax = 0, ay = 0, ccx = 0, ccy = 0 }
+    end
+    body = G.orient(MD.build == 1 and G.spline(rel, MD.semi_smooth) or rel)
+    bw, bh = x1 - x0, y1 - y0
+  end
+  local wob = min(wobble, 0.2 * min(bw, bh))
+  if wob > 0.01 then
+    local sd = floor(wobble_seed)
+    local bo = floor(boil + 0.5)
+    if bo >= 2 then sd = sd + 1000 * floor(obj.frame / bo) end
+    body = G.orient(G.wobble(body, wob, wobble_len, sd, 148))
+  end
+  local strong = floor(edge_kind + 0.5) == 1
+  if strong then body = G.split(body, 24, 148) end
+  local sv, P = G.metrics(body)
+
+  -- 縁の強弱: 本体の頂点ごとの縁の太さの倍率（0.2〜1.8）
+  local amt = strong and (edge_amt / 100) or 0
+  local wmv = {}
+  local nbody = #body
+  local Kn = max(2, floor(P / 160 + 0.5))
+  for i = 1, nbody do
+    wmv[i] = 1
+    if amt > 0 and P > 1e-6 then
+      wmv[i] = 1 + amt * 0.8 * G.noise(floor(edge_seed), Kn, sv[i] / P * Kn)
+    end
+  end
+
+  -- 3. 尻尾（3 本）
+  local tl = {}
+  for k = 1, 3 do
+    local t = TP[k]
+    if t.kind > 0 and P > 1e-6 then
+      local rx, ry
+      if t.root_pos == 1 then rx, ry = pos.rx[k] - bx, pos.ry[k] - by end
+      local gt = G.tail_geom(body, sv, P, t.kind, pos.tx[k] - bx, pos.ty[k] - by,
+        { root_w = t.root_w, shift = t.shift, bend = t.bend, bend_kind = t.bend_kind, round = t.round, seg = t.seg,
+          lw = line_w, rx = rx, ry = ry }, wmv)
+      tl[k] = gt
+    end
+  end
+
+  -- 4. 縁の隙間（円でない尻尾の根元には置かない）
+  local gs = { -1e6, -1e6, -1e6, -1e6 }
+  local ghalf = 0
+  local ng = floor(gaps + 0.5)
+  if ng > 0 and gap_len > 0 and line_w > 0 and P > 1e-6 then
+    ghalf = min(gap_len, 0.8 * P / ng) / 2
+    -- 隙間の位置「角のみ」: 角（円でない尻尾の根元の禁止範囲に入る角は除く）の縁沿い位置。使った角は 1 回だけ
+    local corners, used = nil, {}
+    if MD.gap_pos == 1 then
+      corners = {}
+      for _, cs in ipairs(G.corners(body, sv, P)) do
+        local ok = true
+        for k = 1, 3 do
+          local gt = tl[k]
+          if gt ~= nil and not gt.circ then
+            local dd = cs - gt.sX
+            dd = dd - P * floor(dd / P + 0.5)
+            if abs(dd) < gt.hw + ghalf + line_w * max(1, gt.wm) then ok = false end
+          end
+        end
+        if ok then corners[#corners + 1] = cs end
+      end
+    end
+    for j = 0, ng - 1 do
+      local u = (j + 0.5 + (G.hash(floor(gap_seed), 100 + j) - 0.5) * 0.6) / ng + gap_shift / 100
+      local sj = (u - floor(u)) * P
+      if corners ~= nil then
+        -- 目標位置（全体と同じ式）に最も近い未使用の角に置く。角が足りないときは目標位置のまま
+        local bi, bd = nil, 1e30
+        for ci, cs in ipairs(corners) do
+          if not used[ci] then
+            local dd = sj - cs
+            dd = abs(dd - P * floor(dd / P + 0.5))
+            if dd < bd then bi, bd = ci, dd end
+          end
+        end
+        if bi ~= nil then
+          used[bi] = true
+          sj = corners[bi]
+        end
+      end
+      -- 最初に押し出した向きのまま、ほかの尻尾の根元も越えるまで押す（尻尾どうしの間で往復しない）
+      local dir = nil
+      for _ = 1, 4 do
+        local moved = false
+        for k = 1, 3 do
+          local gt = tl[k]
+          if gt ~= nil and not gt.circ then
+            local lim = gt.hw + ghalf + line_w * max(1, gt.wm)
+            local dd = sj - gt.sX
+            dd = dd - P * floor(dd / P + 0.5)
+            if abs(dd) < lim then
+              if dir == nil then dir = (dd >= 0) and 1 or -1 end
+              sj = (gt.sX + dir * lim) % P
+              moved = true
+            end
+          end
+        end
+        if not moved then break end
+      end
+      gs[j + 1] = sj
+    end
+  end
+
+  -- 5. 基準点を原点にそろえる（尻尾 1 が描けない・文字が空のときは本体の中心）
+  local an = floor(anchor + 0.5)
+  local ax, ay = 0, 0
+  if an == 1 and tl[1] ~= nil then
+    ax, ay = pos.tx[1] - bx, pos.ty[1] - by
+  elseif an == 2 and has_text then
+    ax, ay = text_x, text_y
+  end
+  for _, pt in ipairs(body) do pt[1], pt[2] = pt[1] - ax, pt[2] - ay end
+  for k = 1, 3 do
+    if tl[k] ~= nil then
+      for _, pt in ipairs(tl[k].pts) do pt[1], pt[2] = pt[1] - ax, pt[2] - ay end
+    end
+  end
+  local ctx, cty = text_x - ax, text_y - ay
+
+  -- 6. キャンバス（幅・高さは偶数、中心は整数）
+  local x0, y0, x1, y1 = 1e9, 1e9, -1e9, -1e9
+  local function grow(x, y)
+    if x < x0 then x0 = x end
+    if x > x1 then x1 = x end
+    if y < y0 then y0 = y end
+    if y > y1 then y1 = y end
+  end
+  for _, pt in ipairs(body) do grow(pt[1], pt[2]) end
+  for k = 1, 3 do
+    if tl[k] ~= nil then
+      for _, pt in ipairs(tl[k].pts) do
+        local rr = tl[k].circ and pt[3] or 0
+        grow(pt[1] - rr, pt[2] - rr)
+        grow(pt[1] + rr, pt[2] + rr)
+      end
+    end
+  end
+  if has_text then
+    for _, sx in ipairs({ -1, 1 }) do
+      for _, sy in ipairs({ -1, 1 }) do
+        local qx, qy = sx * tw / 2, sy * th / 2
+        grow(ctx + qx * cos(rot) - qy * sin(rot), cty + qx * sin(rot) + qy * cos(rot))
+      end
+    end
+  end
+  local mg = line_w * (1 + 0.8 * amt) / 2 + 2
+  local xmin, xmax = floor(x0 - mg), math.ceil(x1 + mg)
+  local ymin, ymax = floor(y0 - mg), math.ceil(y1 + mg)
+  if (xmax - xmin) % 2 == 1 then xmax = xmax + 1 end
+  if (ymax - ymin) % 2 == 1 then ymax = ymax + 1 end
+  local W, H = xmax - xmin, ymax - ymin
+  local ccx, ccy = (xmin + xmax) / 2, (ymin + ymax) / 2
+  return {
+    body = body, tails = tl, sv = sv, wmv = wmv, P = P, gs = gs, ghalf = ghalf, ctx = ctx, cty = cty,
+    bx = bx, by = by, ax = ax, ay = ay, xmin = xmin, ymin = ymin, W = W, H = H, ccx = ccx, ccy = ccy,
+  }
+  end
+
+  local pos0 = read_pos()
+  local L = layout(pos0)
+
+  -- アンカー（編集画面だけ。座標の原点は画像の中心なので、基準点とキャンバスの中心の分を表示のずれに入れる）
+  -- 先端: 基準点が先端のときは尻尾 1 の先端が原点に固定されるので出さず、代わりに本体の位置を動かす
+  -- 色: 先端 1 = 赤・2 = 橙・3 = 緑、根元 1 = 青・2 = 水色・3 = 紫
+  -- 半自動・手動: 本体の点（半自動 = semi_pts・手動 = man_pts）のアンカーを先に出す。基準点が先端のときは、
+  -- 本体の位置も尻尾 1 の先端も出さない（先端が原点なので、動かすと全体が逆向きに動いて見える）
+  if obj.getoption("gui") and (MD.build > 0 or TP[1].kind > 0 or TP[2].kind > 0 or TP[3].kind > 0) then
+    local offx = -(L.bx + L.ax + L.ccx)
+    local offy = -(L.by + L.ay + L.ccy)
+    local tip_names = { "tip_x,tip_y", "tip2_x,tip2_y", "tip3_x,tip3_y" }
+    local root_names = { "root_x,root_y", "root2_x,root2_y", "root3_x,root3_y" }
+    local tip_cols = { 0xff4040, 0xffa040, 0x40d060 }
+    local root_cols = { 0x40a0ff, 0x40d0ff, 0xb070ff }
+    if MD.build > 0 then
+      local ep = eff_points(pos0)
+      obj.setanchor((MD.build == 1) and "semi_pts" or "man_pts", #ep, "loop", "color", 0x40d0a0,
+        "offset", offx, offy, G.flat(ep))
+    end
+    for k = 1, 3 do
+      if TP[k].kind > 0 then
+        if TP[k].root_pos == 1 then
+          obj.setanchor(root_names[k], 0, "offset", offx, offy, "color", root_cols[k])
+        end
+        if k == 1 and floor(anchor + 0.5) == 1 then
+          if MD.build == 0 then
+            obj.setanchor("body_x,body_y", 0, "offset", offx, offy)
+          end
+        else
+          obj.setanchor(tip_names[k], 0, "offset", offx, offy, "color", tip_cols[k])
+        end
+      end
+    end
+    local pos1 = read_pos()
+    if not G.same_pos(pos0, pos1) then
+      L = layout(pos1)
+    end
+  end
+  if L.empty then
+    G.warn("[吹き出し_H] 有効な点が 3 未満なので描きません（半自動・手動の点を離して置く）")
+    obj.setoption("drawtarget", "tempbuffer", 1, 1)
+    obj.load("tempbuffer")
+    obj.setoption("drawtarget", "framebuffer")
+    obj.setoption("draw_state", false)
+    return
+  end
+  local body, tl, sv, wmv, P, gs, ghalf, ctx, cty = L.body, L.tails, L.sv, L.wmv, L.P, L.gs, L.ghalf, L.ctx, L.cty
+  local xmin, ymin, W, H, ccx, ccy = L.xmin, L.ymin, L.W, L.H, L.ccx, L.ccy
+  local img_max_x, img_max_y = obj.getinfo("image_max")
+
+  if W * H > 16000000 or W > (img_max_x or 16384) or H > (img_max_y or 16384) then
+    G.warn("[吹き出し_H] キャンバスが大きすぎるので描きません: " .. W .. "x" .. H)
+    obj.setoption("drawtarget", "tempbuffer", 1, 1)
+    obj.load("tempbuffer")
+    obj.setoption("drawtarget", "framebuffer")
+    obj.setoption("draw_state", false)
+    return
+  end
+
+  -- 7. 定数（ちょうど 1049 個）
+  local nb = #body
+  local fr, fg, fb = bit.band(bit.rshift(fill_col, 16), 0xff) / 255, bit.band(bit.rshift(fill_col, 8), 0xff) / 255, bit.band(fill_col, 0xff) / 255
+  local lr, lg, lb = bit.band(bit.rshift(line_col, 16), 0xff) / 255, bit.band(bit.rshift(line_col, 8), 0xff) / 255, bit.band(line_col, 0xff) / 255
+  local flat = {}
+  for i = 1, nb do
+    flat[#flat + 1] = { body[i][1], body[i][2], sv[i], wmv[i] }
+  end
+  local cnt, knd = { 0, 0, 0 }, { 0, 0, 0 }
+  for k = 1, 3 do
+    local gt = tl[k]
+    if gt ~= nil then
+      cnt[k] = #gt.pts
+      knd[k] = gt.circ and 1 or 0
+      for _, pt in ipairs(gt.pts) do
+        if gt.circ then
+          flat[#flat + 1] = { pt[1], pt[2], pt[3], 1 }
+        else
+          flat[#flat + 1] = { pt[1], pt[2], 0, gt.wm }
+        end
+      end
+    end
+  end
+  if #flat > 256 then
+    G.warn("[吹き出し_H] 頂点が多すぎるので描きません: " .. #flat)
+    obj.setoption("drawtarget", "tempbuffer", 1, 1)
+    obj.load("tempbuffer")
+    obj.setoption("drawtarget", "framebuffer")
+    obj.setoption("draw_state", false)
+    return
+  end
+  local cb = {
+    fr, fg, fb, 1 - fill_alpha / 100,
+    lr, lg, lb, 1,
+    gs[1], gs[2], gs[3], gs[4],
+    nb, cnt[1], cnt[2], cnt[3],
+    knd[1], knd[2], knd[3], 0,
+  }
+  local ci = 20
+  for i = 1, 256 do
+    local v = flat[i]
+    cb[ci + 1] = v and v[1] or 0
+    cb[ci + 2] = v and v[2] or 0
+    cb[ci + 3] = v and v[3] or 0
+    cb[ci + 4] = v and v[4] or 0
+    ci = ci + 4
+  end
+  cb[ci + 1], cb[ci + 2], cb[ci + 3], cb[ci + 4], cb[ci + 5] = xmin, ymin, line_w, ghalf, P
+
+  -- 8. 描く
+  obj.setoption("drawtarget", "tempbuffer", W, H)
+  obj.load("tempbuffer")
+  obj.pixelshader("ps_fukidashi_h", "object", {}, cb)
+  if has_text then
+    obj.copybuffer("tempbuffer", "object")
+    set_font()
+    if obj.load("text", text, 0, 0, al) then
+      obj.cx, obj.cy = 0, 0
+      obj.setoption("drawtarget", "tempbuffer")
+      obj.draw(ctx - ccx, cty - ccy, 0, 1, 1, 0, 0, text_rot)
+    end
+    obj.setoption("drawtarget", "framebuffer")
+    obj.setoption("draw_state", false)
+    obj.copybuffer("object", "tempbuffer")
+  else
+    obj.setoption("drawtarget", "framebuffer")
+    obj.setoption("draw_state", false)
+  end
+  -- 基準点がオブジェクト位置に来る（copybuffer・load で上書きされるので最後）
+  obj.cx, obj.cy = -ccx, -ccy
+end

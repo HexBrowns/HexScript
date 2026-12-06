@@ -1,4 +1,4 @@
---information:微粒子_H v1.10 by HexBrowns
+--information:微粒子_H v1.10.1 by HexBrowns
 --label:HexScript
 
 --group:配置
@@ -12,7 +12,7 @@
 --group
 
 --group:粒
---color@col:色,0xf2fafc
+--color@col:色,0xffffff
 --track@size:サイズ,0.1,20,2,0.1
 --track@size2:サイズ2,0.1,20,2,0.1
 --track@mix2:サイズ2の比率,0,100,0,0.1

@@ -1,11 +1,12 @@
---information:押し出し_H v1.10 by HexBrowns
+--information:押し出し_H v1.10.1 by HexBrowns
 --label:HexScript
 
 --group:押し出し
 --track@depth:奥行き,0,2000,40,0.1
 --track@side_step:側面の間隔,1,8,2,0.1
 --select@side_src:側面の色の決め方=0,色=0,元の色=1
---color@side_color:側面の色,0x808080
+--color@side_color:側面の色,nil
+-- 側面の色の未指定は灰色（0x808080）
 --hide@side_color:side_src==1
 --check@back_face:裏面を描く,1
 --group

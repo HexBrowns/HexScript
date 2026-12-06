@@ -1,0 +1,140 @@
+-- HexBrowns Non-Commercial License 1.0
+--
+-- Copyright (c) 2026 HexBrowns
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy of this
+-- software and associated documentation files (the "Software"), to use, copy, modify,
+-- merge, publish and distribute the Software, as long as the Software and modified
+-- versions of it are not commercialized.
+--
+-- Commercializing means selling the Software or a modified version of it, or bundling
+-- it with a paid product or service.
+--
+-- Using the Software to produce videos, images and other works is permitted, including
+-- works for which the user receives payment or revenue.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+-- INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+-- PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+-- HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-- OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+-- SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--information:カウントアップ_H v1.03.1 by HexBrowns
+--label:HexScript
+--object
+
+--group:数値
+--track@value_from:開始値,-100000,100000,0,0.01
+--track@value_to:終了値,-100000,100000,100,0.01
+--track@decimals:小数桁,0,4,0,1
+--track@duration:所要時間,1,100,80,1
+--select@easing:変化の仕方=1,リニア=0,終盤で減速=1,両端でゆるやか=2
+--separator:※所要時間はオブジェクト長に対する割合です
+--group
+
+--group:桁揃えの設定
+--select@pad_mode:桁揃え=2,なし=0,ゼロ埋め=1,空白埋め=2
+--track@pad_digits:整数部の桁数,1,12,3,1
+--hide@pad_digits:pad_mode==0
+--check@comma:3桁区切り,0
+--separator:※空白埋めは等幅フォントでのみ幅が揃います
+--group
+
+--group:書式の設定
+--string@format:書式,{n}
+--separator:※{n} が数値に置き換わります
+--group
+
+--group:文字
+--font@font:フォント,BIZ UDゴシック
+--track@fontsize:サイズ,1,1000,120,0.01
+--track@charspace:字間,-500,500,0,0.01
+--color@textcolor:文字色,0x000000
+--select@deco:文字装飾=0,標準文字=0,影付き文字=1,影付き文字(薄)=2,縁取り文字=3,縁取り文字(細)=4,縁取り文字(太)=5,縁取り文字(角)=6
+--color@decocolor:影・縁色,0xffffff
+--hide@decocolor:deco==0
+--select@align:文字揃え=4,左寄せ[上]=0,中央揃え[上]=1,右寄せ[上]=2,左寄せ[中]=3,中央揃え[中]=4,右寄せ[中]=5,左寄せ[下]=6,中央揃え[下]=7,右寄せ[下]=8
+--check@bold:B (太字),0
+--check@italic:I (斜体),0
+--group
+
+-- 進度 0..1。所要時間はオブジェクト長に対する割合（@ローポリ背景_H と同じ流儀）。
+-- フレーム番号で数える。最終フレーム（obj.frame = obj.totalframe - 1）で所要時間 100 が
+-- ちょうど 1 になる。v1.01 は obj.time / obj.totaltime で数えていたので、最終フレームでも
+-- 1 フレーム分届かなかった（90 フレーム・リニア・0→100 で最終フレームが 99）。
+local last = (obj.totalframe or 1) - 1
+local span = last * duration / 100
+local t = 1
+if span > 1e-6 then
+  t = obj.frame / span
+end
+t = math.max(math.min(t, 1), 0)
+
+-- イージング
+local e = t
+if easing == 1 then
+  local u = 1 - t                 -- 終盤で減速
+  e = 1 - u * u * u
+elseif easing == 2 then
+  e = t * t * (3 - 2 * t)         -- 両端でゆるやか
+end
+
+local value = value_from + (value_to - value_from) * e
+if t >= 1 then value = value_to end   -- 最終値は計算誤差を挟まず終了値そのもの
+
+-- 数値を文字列にする。符号・整数部・小数部に分けて整数部だけを桁揃えの対象にする
+local digits = math.floor(decimals + 0.5)
+local sign, int_part, frac_part =
+  string.match(string.format("%." .. digits .. "f", value), "^(%-?)(%d+)(.*)$")
+if int_part == nil then
+  sign, int_part, frac_part = "", "0", ""
+end
+-- 丸めて 0 になった負の数に符号を付けない（-0.3 を小数桁 0 で出すと "-0" になる）
+if not string.find(int_part .. frac_part, "[1-9]") then
+  sign = ""
+end
+
+local want = math.floor(pad_digits + 0.5)
+local use_comma = (comma == 1)
+
+-- 3 桁区切りは実際の数字にだけ入れる。ゼロ埋めで足した 0 には入れない
+-- （v1.01 は 0 を足してから区切ったので "0,123" になった）
+if use_comma then
+  local n = 1
+  while n > 0 do
+    int_part, n = string.gsub(int_part, "^(%d+)(%d%d%d)", "%1,%2")
+  end
+end
+
+-- ゼロ埋め: 整数部の数字（区切りを除く）が 桁数 になるまで先頭に 0 を足す
+if pad_mode == 1 then
+  local nd = #(string.gsub(int_part, ",", ""))
+  if nd < want then
+    int_part = string.rep("0", want - nd) .. int_part
+  end
+end
+
+-- 符号は数字の直前に付ける。空白埋めの空白はその外側に置く
+-- （v1.01 は空白を整数部に足してから符号を前に付けたので "-  8" になった）
+int_part = sign .. int_part
+
+-- 空白埋めは表示幅を揃えるのが目的なので、区切りを入れた後の文字数で判定する。
+-- 符号は幅に数えない（負の数は符号の分だけ左へはみ出す）
+if pad_mode == 2 then
+  local target = want
+  if use_comma and want > 3 then
+    target = want + math.floor((want - 1) / 3)
+  end
+  local body = #int_part - #sign
+  if body < target then
+    int_part = string.rep(" ", target - body) .. int_part
+  end
+end
+
+-- 置換文字列に % は現れない（数字・カンマ・空白・符号のみ）ので gsub のままで安全
+local text = string.gsub(format, "{n}", int_part .. frac_part)
+
+obj.setfont(font, fontsize, deco, textcolor, decocolor,
+  bold == 1, italic == 1, charspace)
+obj.load("text", text, 0, 0, align)

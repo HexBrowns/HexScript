@@ -1,0 +1,470 @@
+-- HexBrowns Non-Commercial License 1.0
+--
+-- Copyright (c) 2026 HexBrowns
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy of this
+-- software and associated documentation files (the "Software"), to use, copy, modify,
+-- merge, publish and distribute the Software, as long as the Software and modified
+-- versions of it are not commercialized.
+--
+-- Commercializing means selling the Software or a modified version of it, or bundling
+-- it with a paid product or service.
+--
+-- Using the Software to produce videos, images and other works is permitted, including
+-- works for which the user receives payment or revenue.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+-- INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+-- PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+-- HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-- OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+-- SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--information:個別端揃え_H v1.31.3 by HexBrowns
+--label:HexScript
+--select@base:横の基準=1,動かさない=0,先頭の行=1,数値で指定=2,画面の端から=3
+--select@align_x:横の揃え=0,左=0,中央=1,右=2,区切りの手前=3,区切りの後ろ=4
+--hide@align_x:base==0
+--string@delim:区切り文字,.
+--hide@delim:base==0
+--hide@delim:align_x<3
+--track@line_x:基準線X,-4000,4000,0,0.1
+--hide@line_x:base~=2
+--track@margin_x:端からの距離(px),-4000,4000,0,0.1
+--hide@margin_x:base~=3
+--hide@margin_x:align_x==1
+--select@base_y:縦の基準=0,動かさない=0,先頭の行の上端=1,数値で指定=2,先頭の行の中央=3
+--track@line_y:基準線Y,-4000,4000,0,0.1
+--hide@line_y:base_y==0
+--hide@line_y:base_y==1
+
+--[[
+個別端揃え_H v1.31.3
+
+個別オブジェクトのテキストで、行ごとに、その行の端（左・中央・右）や区切り文字を一本の線にそろえる。
+行の中の文字どうしの間隔は変えない（行ごとまるごと横にずらすだけ）。
+
+v1.31.3: 拡大率が 100% でないときの中央・右・区切りの位置を直した（文字ごとの画像は大きくなるが、字の位置は広がらない）。
+         サイズやフォントを変える制御文字を、後ろの行の測定へ持ち越すようにした（本体は次の行にも効かせる）。実機未確認。
+
+v1.31.2: 行の区切りを本文の改行で決める。小さい字や上下にずれた字を次の行と取り違えず、行間を詰めた 2 行を
+         1 行にまとめない。実機未確認。
+
+v1.31.1: 行の基準を持ち回る global のキーと、警告のキーにシーン ID を足した（別のシーンの同じレイヤーと混ざらない）。実機未確認。
+
+v1.31: 横の揃えに「区切りの手前」「区切りの後ろ」を足した（「区切り文字」で決めた文字の左端 / 右端をそろえる）。
+       「1.」「10.」のような番号を、ゼロ埋めせずに「.」でそろえる使い方向け。区切り文字は行の最初に出てくる 1 つ
+       （制御文字 <…> の中は数えない）。区切り文字の無い行は左端でそろえる。実機未確認。
+
+v1.30: 横の揃え（左・中央・右）と、横の基準「画面の端から」（端からの距離）を足した。縦の基準に「先頭の行の中央」を足した。
+       横の基準の「先頭の行の左端」は「先頭の行」に改めた（端は横の揃えで決める。保存済みの作品で使われていない）。
+       実機未確認。
+
+  横の基準 : 動かさない       = 横には何もしない
+             先頭の行         = 先頭の行は動かず、ほかの行の端（横の揃えで決める）がそれにそろう
+             数値で指定       = 基準線X（個別オブジェクトの座標のずれと同じ原点＝標準描画の X）にそろう
+             画面の端から     = 左なら画面の左端から、右なら画面の右端から、端からの距離だけ内側にそろう。
+                               中央なら画面の中央（標準描画の X に依らない）。端からの距離は中央では使わない
+  横の揃え : 左 / 中央 / 右    = 行のどこを基準にそろえるか（行の左端 / 行の中央 / 行の右端）。
+             区切りの手前 / 区切りの後ろ = 行の中の区切り文字の左端 / 右端（区切り文字は行の最初の 1 つ。
+             無い行は左端）。画面の端からのときは左端からの距離になる
+             中央・右・区切りは行の幅や位置が要るので、テキストを読んで本体の組版で測る
+             （測れなければ、左揃えで動かして警告を 1 回出す）
+
+  縦の基準 : 動かさない       = 縦には何もしない
+             先頭の行の上端   = 先頭の行は動かず、ほかの行も動かさない（基準を先頭の行に置く）
+             数値で指定       = 全体を縦にずらして先頭の行の上端を基準線Y（左右と同じ原点）に置く（行の間隔は変えない）
+             先頭の行の中央   = 全体を縦にずらして先頭の行の縦の中央を基準線Yに置く（文字サイズを変えても合う。
+                               基準線Y 0 で標準描画の Y に先頭の行の中央が来る）
+
+行は、本文の改行で決める（個別オブジェクトの番号が本文の何行目の文字かを数える。文字の高さや位置は見ない）。
+次のときは、高さ（oy）が文字の半分より離れたら次の行にする。
+  本文を読めない（グループ制御・フィルタ効果オブジェクトから掛けた）／縦書き／移動座標上に表示／
+  制御文字 <p…> <c…> <?…?> とふりがながある／本文の文字数と個別オブジェクトの数が合わない
+上の効果で 1 行の文字を何段にも並べ直しても、本文の 1 行は 1 行のまま扱う。
+行の左端は、その行の最初の個別オブジェクトの画像の左端（大きさ・中心・拡大率から出す）。
+文字の回転は入れない。そろえるのは回す前の文字の枠（回した形に合わせると、回転の動きにつれて行が左右に揺れる）。
+行の幅は、その行の文字列を本体の組版（text.layout）で測る。文字装飾の広がりを含む（画像の左端から右端まで）。
+測るのは中央・右揃えと区切りのときだけ。サイズ・フォント・字間・横の変形の制御文字（<s…> <@…> <$…> <gw…> <tw…>）は、
+本体と同じく後ろの行にも効かせて測る。
+拡大率は 1 文字ごとの画像に掛かり、字の位置は広がらない。行の幅は、組版の幅に、最初と最後の文字が大きくなる分を足す。
+画面の端は、標準描画の X と画面の幅から出す。カメラ制御とグループ制御の移動・拡大・回転は入らない。画面の上の位置は、
+カメラの位置と向き、文字の Z と回転、この効果より下の効果で変わるので、この効果の座標からは決められない。
+横書きだけ。個別オブジェクトの番号順に処理される前提。
+拡大率などを動かす効果より上に置くこと（動かされた後に置くと警告を 1 回出す）。
+※このコメント内で行頭に @ を置かないこと。
+]]
+
+local gv = obj.getvalue
+local ccx = tonumber((gv("center"))) or 0
+local ssx = tonumber((gv("scale"))) or 1
+local _, ccy = gv("center")
+ccy = tonumber(ccy) or 0
+local _, ssy = gv("scale")
+ssy = tonumber(ssy) or 1
+
+local zoom_x = obj.sx * ssx
+local zoom_y = obj.sy * ssy
+
+-- 画像の左端の、obj.ox からの差
+local off = (-obj.w / 2 - (obj.cx + ccx)) * zoom_x
+local left = obj.ox + off
+-- 画像の上端と、画像の縦の中央
+local top = obj.oy + (-obj.h / 2 - (obj.cy + ccy)) * zoom_y
+local mid_y = obj.oy - (obj.cy + ccy) * zoom_y
+-- 標準描画の X（画面の端の座標を、個別オブジェクトの座標の原点に直すのに使う）
+local base_x = tonumber((gv("x"))) or 0
+
+local scene = obj.scene_id or 0
+local key = "IndividualEdge_H:" .. scene .. ":" .. obj.layer
+local multi = obj.getoption("multi_object")
+
+local function warn_once(tag, msg)
+  local wk = "IndividualEdge_H:warn:" .. tag .. ":" .. scene .. ":" .. obj.layer
+  if global[wk] == nil then
+    global[wk] = "1"
+    print("@warn", "[個別端揃え_H] " .. msg)
+  end
+end
+
+-- 拡大率などを動かす効果が、この効果より上にあるとき
+if (base ~= 0 or base_y ~= 0) and math.abs(obj.zoom - 1) > 1e-6 then
+  warn_once("zoom", "この効果より上で拡大率が動いています。拡大率などを動かす効果より上に置いてください")
+end
+
+-- 行のどこを基準にするか（ax: 0=左 1=中央 2=右 3=区切りの手前 4=区切りの後ろ）。lf は行の左端、w は行の幅、
+-- info は行の測った結果（info.pre / info.post は行の左端から区切り文字の左端 / 右端までの距離。区切りの無い行は nil）
+local function anchor(lf, w, ax, info)
+  if ax == 1 then return lf + w / 2 end
+  if ax == 2 then return lf + w end
+  if ax == 3 and info and info.pre then
+    if info.fw and info.dw then return lf + info.pre + (zoom_x - 1) * (info.fw - info.dw) / 2 end
+    return lf + info.pre * zoom_x
+  end
+  if ax == 4 and info and info.post then
+    if info.fw and info.ew then return lf + info.post + (zoom_x - 1) * (info.fw + info.ew) / 2 end
+    return lf + info.post * zoom_x
+  end
+  return lf
+end
+
+-- 画面の端（左・中央・右）の位置を、個別オブジェクトの座標の原点に直した値。区切りは左端からの距離として扱う
+local function screen_ref(ax)
+  if ax >= 3 then ax = 0 end
+  local sw = obj.screen_w or 1920
+  if ax == 1 then return -base_x end
+  if ax == 2 then return sw / 2 - margin_x - base_x end
+  return -sw / 2 + margin_x - base_x
+end
+
+local function vertical_shift()
+  if base_y == 2 then return line_y - top end
+  if base_y == 3 then return line_y - mid_y end
+  return 0
+end
+
+if not multi then
+  -- 個別オブジェクトでないテキスト: 画像全体を 1 つの行として扱う
+  local w = obj.w * zoom_x
+  if base == 2 then obj.ox = obj.ox + (line_x - anchor(left, w, align_x)) end
+  if base == 3 then obj.ox = obj.ox + (screen_ref(align_x) - anchor(left, w, align_x)) end
+  obj.oy = obj.oy + vertical_shift()
+  return
+end
+
+-- 中央・右揃え: 行の幅を、テキストを読んで本体の組版で測る -----------------
+
+local DECO = {
+  ["標準文字"] = 0,
+  ["影付き文字"] = 1,
+  ["影付き文字(薄)"] = 2,
+  ["縁取り文字"] = 3,
+  ["縁取り文字(細)"] = 4,
+  ["縁取り文字(太)"] = 5,
+  ["縁取り文字(角)"] = 6,
+}
+
+local function truthy(v)
+  return v == 1 or v == true or v == "1"
+end
+
+-- エイリアスの書式を解く（改行は \n、\ は \\、" は \"）
+local function decode_text(raw)
+  local s = raw:gsub("\r\n", "\n")
+  s = s:gsub("\\(.)", function(c)
+    if c == "n" then return "\n" end
+    if c == "\\" then return "\\" end
+    if c == '"' then return '"' end
+    return nil
+  end)
+  return s
+end
+
+-- 行の中で最初に出てくる区切り文字の位置（バイト）。制御文字 <…> の中は数えない。無ければ nil
+local function find_delim(line, d)
+  if d == "" then return nil end
+  local i, n = 1, #line
+  while i <= n do
+    if line:byte(i) == 0x3C then
+      local close = line:find(">", i + 1, true)
+      if close then i = close + 1 else i = i + 1 end
+    elseif line:sub(i, i + #d - 1) == d then
+      return i
+    else
+      i = i + 1
+    end
+  end
+  return nil
+end
+
+-- 幅や位置が変わる制御文字（サイズ・フォント・プリセット・字間・横の変形）。本体は後ろの行にも効かせる
+local function is_width_tag(tag)
+  return tag:find("^<[s@%$]") ~= nil or tag:find("^<gw") ~= nil or tag:find("^<tw") ~= nil
+end
+
+-- line を頭から読む。active は line より前で効いている制御文字の並び。
+-- 戻り値: 最初の文字と最後の文字（それぞれ、効いている制御文字を前に付けた形。文字が無ければ nil）と、line の後で効く並び
+local function scan(line, active)
+  local first, last
+  local i, n = 1, #line
+  while i <= n do
+    local close = line:byte(i) == 0x3C and line:find(">", i + 1, true)
+    if close then
+      local tag = line:sub(i, close)
+      if tag:byte(2) == 0x26 then -- <&絵文字> は 1 文字
+        last = active .. tag
+        first = first or last
+      elseif is_width_tag(tag) then
+        active = active .. tag
+      end
+      i = close + 1
+    else
+      local ch = line:match("^[%z\1-\127\194-\244][\128-\191]*", i) or line:sub(i, i)
+      last = active .. ch
+      first = first or last
+      i = i + #ch
+    end
+  end
+  return first, last, active
+end
+
+-- 文字のある行ごとの測った結果（拡大前のピクセル数）の表 { w = 行の幅, pre = 区切り文字の左端, post = 区切り文字の右端,
+-- fw / lw = 最初 / 最後の文字の幅, dw / ew = 区切り文字の最初 / 最後の文字の幅 }。
+-- pre / post は区切りの揃え（align_x が 3 か 4）のときだけ、fw〜ew は拡大率が 100% でないときだけ測る。読めない・測れないときは nil
+-- 区切り文字の位置は、組版の幅の差で出す（文字装飾の広がりは行の両端に同じだけ付くので、引くと消える）:
+--   pre  = 幅(区切りの手前＋区切り) − 幅(区切り)、post = pre ＋ (幅(区切り＋区切り) − 幅(区切り))
+-- 結果は global に（テキストと組版の設定）と組にして残す。global は文字列だけを持つ
+local FIELDS = { "w", "pre", "post", "fw", "lw", "dw", "ew" }
+
+local function measure_lines(zoomed)
+  local raw = gv("テキスト", "テキスト")
+  if type(raw) ~= "string" then return nil end
+  local dchar = (align_x >= 3) and tostring(delim or ".") or ""
+  local font_name = tostring(gv("テキスト", "フォント") or "")
+  local font_size = tonumber(gv("テキスト", "サイズ")) or 34
+  local deco = DECO[gv("テキスト", "文字装飾")] or 0
+  local bold = truthy(gv("テキスト", "B"))
+  local italic = truthy(gv("テキスト", "I"))
+  local char_gap = tonumber(gv("テキスト", "字間")) or 0
+  local line_gap = tonumber(gv("テキスト", "行間")) or 0
+  local sig = table.concat({ raw, font_name, tostring(font_size), tostring(deco), tostring(bold),
+                             tostring(italic), tostring(char_gap), tostring(line_gap), dchar, "v2" }, "\1")
+  local gk = "IndividualEdge_H:width:" .. scene .. ":" .. obj.layer
+  local cached = global[gk]
+  local sep = cached and cached:find("\0", 1, true)
+  -- 区切りの後の 1 文字は、拡大率の分（fw〜ew）を測ってあるか（Z / N）
+  if sep and cached:sub(1, sep - 1) == sig and (not zoomed or cached:sub(sep + 1, sep + 1) == "Z") then
+    local list = {}
+    -- 1 行は FIELDS の順に ";" で並べる（無い値は "-"）。行どうしは ","
+    for row in cached:sub(sep + 2):gmatch("[^,]+") do
+      local item, k = {}, 0
+      for v in row:gmatch("[^;]+") do
+        k = k + 1
+        item[FIELDS[k]] = tonumber(v)
+      end
+      list[#list + 1] = item
+    end
+    return list
+  end
+  obj.setfont(font_name, font_size, deco, 0xffffff, 0x000000, bold, italic, char_gap, line_gap)
+  local function layout_w(s)
+    local w = obj.load("text.layout", s, 0, 0, 4)
+    if type(w) ~= "number" then return nil end
+    return w
+  end
+  local list = {}
+  local widths_of_delim = {} -- 区切り文字の幅（効いている制御文字の並びごと）
+  local carry = ""
+  for line in (decode_text(raw) .. "\n"):gmatch("(.-)\n") do
+    local first, last, after = scan(line, carry)
+    local plain = line:gsub("<.->", "")
+    if plain ~= "" then
+      local w = layout_w(carry .. line)
+      if w == nil then return nil end
+      local item = { w = w }
+      -- ふりがなのある行は、最初と最後の文字を決められないので、行の幅を拡大率倍する
+      local per_char = zoomed and first ~= nil and not line:find("<!", 1, true)
+      if per_char then
+        item.fw = layout_w(first)
+        item.lw = layout_w(last)
+        if item.fw == nil or item.lw == nil then return nil end
+      end
+      local pos = (dchar ~= "") and find_delim(line, dchar) or nil
+      if pos then
+        local _, _, active = scan(line:sub(1, pos - 1), carry)
+        local d = widths_of_delim[active]
+        if d == nil then
+          d = { one = layout_w(active .. dchar), two = layout_w(active .. dchar .. dchar) }
+          if d.one == nil or d.two == nil then return nil end
+          widths_of_delim[active] = d
+        end
+        local upto = layout_w(carry .. line:sub(1, pos + #dchar - 1))
+        if upto == nil then return nil end
+        item.pre = upto - d.one
+        item.post = item.pre + (d.two - d.one)
+        if per_char then
+          if d.dw == nil then
+            local df, dl = scan(dchar, active)
+            if df == active .. dchar then -- 区切りが 1 文字
+              d.dw, d.ew = d.one, d.one
+            else
+              d.dw = layout_w(df)
+              d.ew = (dl == df) and d.dw or layout_w(dl)
+            end
+          end
+          item.dw, item.ew = d.dw, d.ew
+          if item.dw == nil or item.ew == nil then return nil end
+        end
+      end
+      list[#list + 1] = item
+    end
+    carry = after
+  end
+  local parts = {}
+  for i, v in ipairs(list) do
+    local row = {}
+    for k, name in ipairs(FIELDS) do
+      row[k] = v[name] and string.format("%.4f", v[name]) or "-"
+    end
+    parts[i] = table.concat(row, ";")
+  end
+  global[gk] = sig .. "\0" .. (zoomed and "Z" or "N") .. table.concat(parts, ",")
+  return list
+end
+
+local ax = align_x
+local zoomed = math.abs(zoom_x - 1) > 1e-6
+local widths = nil
+if base ~= 0 and ax ~= 0 then
+  widths = measure_lines(zoomed)
+  if widths == nil then
+    warn_once("width", "行の幅を測れないので、左揃えで動かします（テキストを読めません）")
+    ax = 0
+  end
+end
+
+local function line_info(lineno)
+  if widths == nil then return nil end
+  return widths[lineno]
+end
+
+local function line_width(lineno)
+  local info = line_info(lineno)
+  if info == nil or info.w == nil then return 0 end
+  if zoomed and info.fw and info.lw then return info.w + (zoom_x - 1) * (info.fw + info.lw) / 2 end
+  return info.w * zoom_x
+end
+
+-- 行の区切り: 本文の改行から数える -------------------------------------------
+
+-- "本文の文字数|番号,番号,…"。番号は、文字のある行ごとの先頭の個別オブジェクトの番号（0 始まり）。
+-- 本文の並びと個別オブジェクトの並びが合うと言えないときは ""（呼び出し側は高さで行を決める）。
+-- 空白とタブは 1 つの個別オブジェクトに数え、改行と制御文字 <…> は数えない（個別遅延_H と同じ数え方）
+local function row_starts()
+  local raw = gv("テキスト", "テキスト")
+  if type(raw) ~= "string" then return "" end
+  local style = gv("テキスト", "文字揃え")
+  if type(style) == "string" and style:find("縦", 1, true) == 1 then return "" end
+  if truthy(gv("テキスト", "移動座標上に表示")) then return "" end
+  local text = decode_text(raw)
+  -- 座標の指定・表示クリア・スクリプト・ふりがなは、本文の改行と画面の行が合わなくなる
+  if text:find("<p[%+%-%d%.,]*>") or text:find("<c[%*%d%.]*>")
+     or text:find("<?", 1, true) or text:find("<!", 1, true) then
+    return ""
+  end
+  local starts, n = {}, 0
+  for line in (text .. "\n"):gmatch("(.-)\n") do
+    local count = 0
+    for _ in line:gsub("<.->", ""):gmatch("[%z\1-\127\194-\244][\128-\191]*") do count = count + 1 end
+    if count > 0 then
+      starts[#starts + 1] = n
+      n = n + count
+    end
+  end
+  return n .. "|" .. table.concat(starts, ",")
+end
+
+-- この個別オブジェクトが何行目か（1 始まり）。本文の行を使えないとき（本文の文字数が obj.num と違うときを含む）は nil
+local function text_row(packed)
+  local n, list = (packed or ""):match("^(%d+)|([%d,]*)$")
+  if tonumber(n) ~= obj.num then return nil end
+  local row = 0
+  for s in list:gmatch("%d+") do
+    if tonumber(s) > obj.index then break end
+    row = row + 1
+  end
+  return row
+end
+
+local rows_key = "IndividualEdge_H:rows:" .. scene .. ":" .. obj.layer
+
+-- 行ごとの処理 ---------------------------------------------------------------
+
+-- global は文字列で保持される。"基準X,行の高さ,ずらし量,縦のずらし量,何行目" の形で持つ
+local function save(ref, ly, shift, shift_y, lineno)
+  global[key] = string.format("%.6f,%.6f,%.6f,%.6f,%d", ref, ly, shift, shift_y, lineno)
+end
+
+-- この行の最初の文字: 基準の位置と、そろえる量を決める
+local function begin_line(ref, lineno)
+  local anc = anchor(left, line_width(lineno), ax, line_info(lineno))
+  if base == 0 then return 0, 0 end
+  if ref == nil then
+    if base == 1 then ref = anc
+    elseif base == 2 then ref = line_x
+    else ref = screen_ref(ax) end
+  end
+  return ref, ref - anc
+end
+
+local ref, ly, shift, shift_y, lineno
+if obj.index == 0 then
+  lineno = 1
+  ly = obj.oy
+  ref, shift = begin_line(nil, lineno)
+  shift_y = vertical_shift()
+  save(ref, ly, shift, shift_y, lineno)
+  -- 横に動かさないときは行の区切りを使わないので、本文を読まない
+  global[rows_key] = (base ~= 0) and row_starts() or ""
+else
+  local a, b, c, d, e = (global[key] or ""):match("^(%S-),(%S-),(%S-),(%S-),(%S-)$")
+  ref, ly, shift, shift_y, lineno = tonumber(a), tonumber(b), tonumber(c), tonumber(d), tonumber(e)
+  if ref == nil then return end
+  local row = text_row(global[rows_key])
+  local new_line
+  if row then
+    new_line = row ~= lineno
+  else
+    new_line = math.abs(obj.oy - ly) > obj.h * 0.5
+  end
+  if new_line then
+    -- 新しい行の最初の文字
+    lineno = row or (lineno + 1)
+    ly = obj.oy
+    ref, shift = begin_line(base == 0 and 0 or ref, lineno)
+    save(ref, ly, shift, shift_y, lineno)
+  end
+end
+
+obj.ox = obj.ox + shift
+obj.oy = obj.oy + shift_y

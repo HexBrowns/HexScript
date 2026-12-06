@@ -1,0 +1,1128 @@
+--[[
+HexBrowns Non-Commercial License 1.0
+
+Copyright (c) 2026 HexBrowns
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this
+software and associated documentation files (the "Software"), to use, copy, modify,
+merge, publish and distribute the Software, as long as the Software and modified
+versions of it are not commercialized.
+
+Commercializing means selling the Software or a modified version of it, or bundling
+it with a paid product or service.
+
+Using the Software to produce videos, images and other works is permitted, including
+works for which the user receives payment or revenue.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+結晶とにじみ_H: オブジェクトの縁から模様が育つ効果の詰め合わせ。節は見た目ごと（氷晶の成長・墨のにじみ・苔・錆・ひび）で、
+どの節も「育ち方」（結晶 / にじみ / 枝分かれ）と「範囲」（外側 / 内側 / 両方）を選べる。
+育ち方の計算は crystal_ink.mod2（AI/plugins/CrystalInk_H/）が 1 回で最後まで回し、セルごとに加わったステップと厚みを返す。
+進み具合（凍結度・拡散度など）は「どのステップまで見せるか」だけなので、どのフレームから描いても同じ絵になる。
+仕様: AI/specifications/20261009_結晶とにじみ_H_spec.md。検証器: AI/scripts/結晶とにじみ_H/verify_growth.py
+]]
+
+@氷晶の成長
+--information:氷晶の成長@結晶とにじみ_H v1.00.1 by HexBrowns
+--label:HexScript
+--track@strength:強さ,0,100,100,0.1
+--track@progress:凍結度,0,100,100,0.01
+--select@growth:育ち方=0,結晶=0,にじみ=1,枝分かれ=2
+--select@range:範囲=2,外側=0,内側=1,両方=2
+--select@quality:品質=1,標準=0,高品質=1,最高品質=2
+--group:育ち方の設定
+--track@reach:到達距離,1,400,25,0.1
+--track@jitter:ゆらぎ,0,100,25,0.1
+--track@seed:シード,0,10000,0,1
+--track@dendrite:樹枝化,0,100,60,0.1
+--hide@dendrite:growth~=0
+--track@facet:ファセット,0,100,40,0.1
+--hide@facet:growth~=0
+--track@water:水量,0,100,60,0.1
+--hide@water:growth~=1
+--track@fiber:繊維,0,100,50,0.1
+--hide@fiber:growth~=1
+--track@sizing:にじみ止め,0,100,30,0.1
+--hide@sizing:growth~=1
+--track@viscosity:粘度,0,100,30,0.1
+--hide@viscosity:growth~=1
+--track@dry:乾燥,0,100,40,0.1
+--hide@dry:growth~=1
+--track@fill:枝の詰まり,0,100,30,0.1
+--hide@fill:growth~=2
+--track@extend:枝の伸び,0,100,70,0.1
+--hide@extend:growth~=2
+--track@amount:量,0,100,60,0.1
+--hide@amount:growth~=2
+--group
+--group:見た目
+--track@haze:白濁,0,100,70,0.1
+--track@refract:屈折,0,100,40,0.1
+--track@gloss:光沢,0,100,50,0.1
+--color@ice_color:色,0xffffff
+--group
+--[[pixelshader@ps_ci_down:
+Texture2D src : register(t0);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float2 size;
+    float2 cell;
+    float hex;
+};
+// 格子のセルごとのアルファの平均（3x3 点）。六角格子は奇数の行が半セル右にずれる
+float4 ps_ci_down(float4 pos : SV_Position) : SV_Target {
+    float2 g = floor(pos.xy);
+    float shift = hex * 0.5 * fmod(g.y, 2.0);
+    float2 c = (g + float2(0.5 + shift, 0.5)) * cell;
+    float a = 0.0;
+    [unroll] for (int j = 0; j < 3; j++) {
+        [unroll] for (int i = 0; i < 3; i++) {
+            float2 p = c + (float2(float(i), float(j)) - 1.0) * cell / 3.0;
+            a += src.SampleLevel(smp, clamp(p, 0.5, size - 0.5) / size, 0).a;
+        }
+    }
+    return float4(a / 9.0, 0.0, 0.0, 1.0);
+}
+]]
+--[[pixelshader@ps_ci_ice:
+Texture2D src : register(t0);
+Texture2D grid : register(t1);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float3 ice_col;
+    float strength;
+    float2 size;
+    float2 gridsz;
+    float2 cell;
+    float show;
+    float hex;
+    float range_mode;
+    float haze;
+    float refract_px;
+    float gloss;
+};
+// セル q の 覆い（加わったステップ ≤ 見せるステップ）と 覆い × 厚み。格子の外は端のセル
+float2 ci_cov(int2 q) {
+    q = clamp(q, int2(0, 0), int2(gridsz) - int2(1, 1));
+    float3 v = round(grid.Load(int3(q, 0)).rgb * 255.0);
+    float c = saturate(show - (v.r * 256.0 + v.g) + 1.0);
+    return float2(c, c * v.b / 255.0);
+}
+// 1 行の中で横に補間（六角格子は奇数の行が半セル右）
+float2 ci_row(float2 p, float j) {
+    j = clamp(j, 0.0, gridsz.y - 1.0);
+    float gx = p.x / cell.x - 0.5 - hex * 0.5 * fmod(j, 2.0);
+    float i0 = floor(gx);
+    float2 a = ci_cov(int2(int(i0), int(j)));
+    float2 b = ci_cov(int2(int(i0) + 1, int(j)));
+    return lerp(a, b, gx - i0);
+}
+// 画素 p の 覆い（x）と厚み（y）
+float2 ci_sample(float2 p) {
+    float gy = p.y / cell.y - 0.5;
+    float j0 = floor(gy);
+    float2 r = lerp(ci_row(p, j0), ci_row(p, j0 + 1.0), gy - j0);
+    return float2(r.x, (r.x > 0.0001) ? r.y / r.x : 0.0);
+}
+// 範囲の重み（外側 = オブジェクトの外だけ、内側 = 中だけ、両方 = どこでも）
+float ci_mask(float a) {
+    return (range_mode < 0.5) ? 1.0 - a : ((range_mode < 1.5) ? a : 1.0);
+}
+
+// 氷: 厚みを高さにした法線で、後ろの絵を屈折させて読み、白濁で氷の色へ寄せ、左上の光で光沢を足す。
+// オブジェクトの外の氷は 白濁 × 厚み ＋ 光沢 のアルファで持つ
+float4 ps_ci_ice(float4 pos : SV_Position) : SV_Target {
+    float2 p = pos.xy;
+    float4 s0 = src.Load(int3(int2(p), 0));
+    float2 c = ci_sample(p);
+    float m = ci_mask(s0.a) * c.x;
+    if (m <= 0.0) {
+        return s0;
+    }
+    float hc = c.x * (0.4 + 0.6 * c.y);
+    float2 cl = ci_sample(p - float2(2.0, 0.0));
+    float2 cr = ci_sample(p + float2(2.0, 0.0));
+    float2 cu = ci_sample(p - float2(0.0, 2.0));
+    float2 cd = ci_sample(p + float2(0.0, 2.0));
+    float hl = cl.x * (0.4 + 0.6 * cl.y);
+    float hr = cr.x * (0.4 + 0.6 * cr.y);
+    float hu = cu.x * (0.4 + 0.6 * cu.y);
+    float hd = cd.x * (0.4 + 0.6 * cd.y);
+    float3 n = normalize(float3(-(hr - hl) * 3.0, -(hd - hu) * 3.0, 1.0));
+    float4 sr = src.SampleLevel(smp, clamp(p + n.xy * refract_px * hc, 0.5, size - 0.5) / size, 0);
+    float3 bg = (sr.a > 0.0001) ? sr.rgb / sr.a : ice_col;
+    float3 l = normalize(float3(-0.5, -0.6, 0.62));
+    float spec = gloss * pow(saturate(dot(n, normalize(l + float3(0.0, 0.0, 1.0)))), 40.0) * 1.5;
+    float ia = saturate(haze * (0.3 + 0.7 * hc) + spec);
+    float3 icol = saturate(lerp(bg, ice_col, saturate(haze * (0.35 + 0.65 * hc))) + spec);
+    float4 inside = float4(icol * ia + sr.rgb * (1.0 - ia), ia + sr.a * (1.0 - ia));
+    return lerp(s0, inside, saturate(m * strength));
+}
+]]
+
+local obj, math = obj, math
+
+-- 氷晶の成長: 縁から氷の結晶が育つ。厚みで後ろの絵を屈折させ、白濁と光沢で氷にする
+-- 流れ: 外へ育つなら領域を広げる → 格子へ縮めてアルファを読み戻す → crystal_ink.mod2 が育ち方を回して同じ領域へ書き戻す
+-- → 格子を戻して描く（ps_ci_ice）
+
+if strength <= 0 or progress <= 0 then return end
+local w0, h0 = obj.w, obj.h
+if w0 < 2 or h0 < 2 then return end
+local G = _CRYSTAL_INK_H or { warned = {} }
+_CRYSTAL_INK_H = G
+local mod = obj.module("crystal_ink")
+if not mod then
+  if not G.warned.mod then
+    G.warned.mod = true
+    print("@warn", "[氷晶の成長@結晶とにじみ_H] crystal_ink.mod2 が見つかりません（Script/CrystalInk_H/）")
+  end
+  return
+end
+
+local kind = math.floor(growth + 0.5)
+local rng = math.floor(range + 0.5)
+local q = math.floor(quality + 0.5)
+-- 格子の長い辺のセル数（育ち方 × 品質）
+local CELLS = { { 192, 288, 384 }, { 160, 224, 288 }, { 192, 288, 384 } }
+local cells = CELLS[kind + 1][q + 1]
+local reach_px = reach / 100 * math.max(w0, h0)
+
+-- 外へ育つなら、到達距離 + 2 セルだけ領域を広げる（セルの大きさは広げた後の長い辺で決まるので解いて求める）。
+-- 画素数（8388608）と最大の画像サイズで頭打ちにする
+if rng ~= 1 then
+  local pad = (reach_px + 2 * math.max(w0, h0) / cells) / (1 - 4 / cells)
+  local M = 8388608
+  local pm = (-2 * (w0 + h0) + math.sqrt(4 * (w0 + h0) ^ 2 - 16 * (w0 * h0 - M))) / 8
+  local imax = obj.getinfo("image_max")
+  pad = math.floor(math.max(0, math.min(pad, pm, (imax - math.max(w0, h0)) / 2)))
+  if pad > 0 then
+    obj.effect("領域拡張", "上", pad, "下", pad, "左", pad, "右", pad, "塗りつぶし", 0)
+  end
+end
+local W, H = obj.w, obj.h
+local cell = math.max(W, H) / cells
+local hex = (kind == 0) and 1 or 0
+local cy = (hex == 1) and cell * 0.8660254 or cell
+local gw, gh = math.ceil(W / cell), math.ceil(H / cy)
+
+obj.copybuffer("cache:ci/src", "object")
+obj.clearbuffer("cache:ci/grid", gw, gh)
+obj.pixelshader("ps_ci_down", "cache:ci/grid", {"cache:ci/src"}, { W, H, cell, cy, hex }, "copy", "clamp")
+local data, dw, dh = obj.getpixeldata("cache:ci/grid")
+if data == nil or dw ~= gw or dh ~= gh then return end
+local p1, p2, p3, p4, p5 = 0, 0, 0, 0, 0
+if kind == 0 then
+  p1, p2 = dendrite / 100, facet / 100
+elseif kind == 1 then
+  p1, p2, p3, p4, p5 = water / 100, fiber / 100, sizing / 100, viscosity / 100, dry / 100
+else
+  p1, p2, p3 = fill / 100, extend / 100, amount / 100
+end
+local max_step = mod.grow(data, gw, gh, kind, rng, q, reach_px / cell, jitter / 100, seed, p1, p2, p3, p4, p5)
+if max_step == nil or max_step < 1 then return end
+obj.putpixeldata("cache:ci/grid", data, gw, gh)
+local show = progress / 100 * max_step
+local r, g, b = RGB(ice_color)
+obj.pixelshader("ps_ci_ice", "object", {"cache:ci/src", "cache:ci/grid"}, {
+  r / 255, g / 255, b / 255, strength / 100,
+  W, H, gw, gh, cell, cy, show, hex, rng,
+  haze / 100, refract / 100 * 6, gloss / 100,
+}, "copy", "clamp")
+
+@墨のにじみ
+--information:墨のにじみ@結晶とにじみ_H v1.00.1 by HexBrowns
+--label:HexScript
+--track@strength:強さ,0,100,100,0.1
+--track@progress:拡散度,0,100,100,0.01
+--select@growth:育ち方=1,結晶=0,にじみ=1,枝分かれ=2
+--select@range:範囲=0,外側=0,内側=1,両方=2
+--select@quality:品質=1,標準=0,高品質=1,最高品質=2
+--group:育ち方の設定
+--track@reach:到達距離,1,400,25,0.1
+--track@jitter:ゆらぎ,0,100,25,0.1
+--track@seed:シード,0,10000,0,1
+--track@dendrite:樹枝化,0,100,60,0.1
+--hide@dendrite:growth~=0
+--track@facet:ファセット,0,100,40,0.1
+--hide@facet:growth~=0
+--track@water:水量,0,100,60,0.1
+--hide@water:growth~=1
+--track@fiber:繊維,0,100,50,0.1
+--hide@fiber:growth~=1
+--track@sizing:にじみ止め,0,100,30,0.1
+--hide@sizing:growth~=1
+--track@viscosity:粘度,0,100,30,0.1
+--hide@viscosity:growth~=1
+--track@dry:乾燥,0,100,40,0.1
+--hide@dry:growth~=1
+--track@fill:枝の詰まり,0,100,50,0.1
+--hide@fill:growth~=2
+--track@extend:枝の伸び,0,100,30,0.1
+--hide@extend:growth~=2
+--track@amount:量,0,100,60,0.1
+--hide@amount:growth~=2
+--group
+--group:見た目
+--track@density:濃度,0,100,80,0.1
+--track@scratch:かすれ,0,100,40,0.1
+--color@ink_color:墨色,nil
+-- 墨色の未指定は墨の黒（0x1e1a18）
+--group
+--[[pixelshader@ps_ci_down:
+Texture2D src : register(t0);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float2 size;
+    float2 cell;
+    float hex;
+};
+// 格子のセルごとのアルファの平均（3x3 点）。六角格子は奇数の行が半セル右にずれる
+float4 ps_ci_down(float4 pos : SV_Position) : SV_Target {
+    float2 g = floor(pos.xy);
+    float shift = hex * 0.5 * fmod(g.y, 2.0);
+    float2 c = (g + float2(0.5 + shift, 0.5)) * cell;
+    float a = 0.0;
+    [unroll] for (int j = 0; j < 3; j++) {
+        [unroll] for (int i = 0; i < 3; i++) {
+            float2 p = c + (float2(float(i), float(j)) - 1.0) * cell / 3.0;
+            a += src.SampleLevel(smp, clamp(p, 0.5, size - 0.5) / size, 0).a;
+        }
+    }
+    return float4(a / 9.0, 0.0, 0.0, 1.0);
+}
+]]
+--[[pixelshader@ps_ci_ink:
+Texture2D src : register(t0);
+Texture2D grid : register(t1);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float3 ink_col;
+    float strength;
+    float2 size;
+    float2 gridsz;
+    float2 cell;
+    float show;
+    float hex;
+    float range_mode;
+    float density;
+    float scratch;
+    float seed;
+};
+// セル q の 覆い（加わったステップ ≤ 見せるステップ）と 覆い × 厚み。格子の外は端のセル
+float2 ci_cov(int2 q) {
+    q = clamp(q, int2(0, 0), int2(gridsz) - int2(1, 1));
+    float3 v = round(grid.Load(int3(q, 0)).rgb * 255.0);
+    float c = saturate(show - (v.r * 256.0 + v.g) + 1.0);
+    return float2(c, c * v.b / 255.0);
+}
+// 1 行の中で横に補間（六角格子は奇数の行が半セル右）
+float2 ci_row(float2 p, float j) {
+    j = clamp(j, 0.0, gridsz.y - 1.0);
+    float gx = p.x / cell.x - 0.5 - hex * 0.5 * fmod(j, 2.0);
+    float i0 = floor(gx);
+    float2 a = ci_cov(int2(int(i0), int(j)));
+    float2 b = ci_cov(int2(int(i0) + 1, int(j)));
+    return lerp(a, b, gx - i0);
+}
+// 画素 p の 覆い（x）と厚み（y）
+float2 ci_sample(float2 p) {
+    float gy = p.y / cell.y - 0.5;
+    float j0 = floor(gy);
+    float2 r = lerp(ci_row(p, j0), ci_row(p, j0 + 1.0), gy - j0);
+    return float2(r.x, (r.x > 0.0001) ? r.y / r.x : 0.0);
+}
+// 範囲の重み（外側 = オブジェクトの外だけ、内側 = 中だけ、両方 = どこでも）
+float ci_mask(float a) {
+    return (range_mode < 0.5) ? 1.0 - a : ((range_mode < 1.5) ? a : 1.0);
+}
+
+float ci_hash(uint2 c, uint s) {
+    uint h = c.x * 1597334677u ^ c.y * 3812015801u ^ s * 2654435761u;
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return float(h >> 8) * (1.0 / 16777216.0);
+}
+float ci_noise(float2 p, uint s) {
+    float2 i = floor(p);
+    float2 f = p - i;
+    float2 u = f * f * (3.0 - 2.0 * f);
+    uint2 c = uint2(int2(i));
+    float a = ci_hash(c, s);
+    float b = ci_hash(c + uint2(1u, 0u), s);
+    float d = ci_hash(c + uint2(0u, 1u), s);
+    float e = ci_hash(c + uint2(1u, 1u), s);
+    return lerp(lerp(a, b, u.x), lerp(d, e, u.x), u.y);
+}
+
+// 墨: 濃度（定着した墨の量）× 濃度。にじみの縁は濃くし、かすれは紙の繊維のノイズで間引く。
+// 範囲が外側なら墨はオブジェクトの下、ほかは上に重ねる
+float4 ps_ci_ink(float4 pos : SV_Position) : SV_Target {
+    float2 p = pos.xy;
+    float4 s0 = src.Load(int3(int2(p), 0));
+    float2 c = ci_sample(p);
+    float m = ci_mask(s0.a) * c.x;
+    if (m <= 0.0) {
+        return s0;
+    }
+    float e = max(cell.x, 2.0);
+    float vl = ci_sample(p - float2(e, 0.0)).y;
+    float vr = ci_sample(p + float2(e, 0.0)).y;
+    float vu = ci_sample(p - float2(0.0, e)).y;
+    float vd = ci_sample(p + float2(0.0, e)).y;
+    float edge = saturate(length(float2(vr - vl, vd - vu)) * 1.5);
+    float d = saturate(c.y * 1.2 + edge * 0.5) * density;
+    uint s = (uint)seed;
+    float fib = ci_noise(float2(p.x / 9.0 + p.y / 40.0, p.y / 2.2), s) * 0.6 + ci_noise(p / 3.0, s + 1u) * 0.4;
+    d *= 1.0 - scratch * smoothstep(0.45, 0.8, fib);
+    float ia = saturate(d * m * strength);
+    float4 ink = float4(ink_col * ia, ia);
+    return (range_mode < 0.5) ? s0 + ink * (1.0 - s0.a) : ink + s0 * (1.0 - ia);
+}
+]]
+
+local obj, math = obj, math
+
+-- 墨のにじみ: オブジェクトから墨が紙の繊維に沿ってにじみ広がる。縁が濃く、かすれで間引く
+-- 流れ: 外へ育つなら領域を広げる → 格子へ縮めてアルファを読み戻す → crystal_ink.mod2 が育ち方を回して同じ領域へ書き戻す
+-- → 格子を戻して描く（ps_ci_ink）
+
+if strength <= 0 or progress <= 0 then return end
+local w0, h0 = obj.w, obj.h
+if w0 < 2 or h0 < 2 then return end
+local G = _CRYSTAL_INK_H or { warned = {} }
+_CRYSTAL_INK_H = G
+local mod = obj.module("crystal_ink")
+if not mod then
+  if not G.warned.mod then
+    G.warned.mod = true
+    print("@warn", "[墨のにじみ@結晶とにじみ_H] crystal_ink.mod2 が見つかりません（Script/CrystalInk_H/）")
+  end
+  return
+end
+
+local kind = math.floor(growth + 0.5)
+local rng = math.floor(range + 0.5)
+local q = math.floor(quality + 0.5)
+-- 格子の長い辺のセル数（育ち方 × 品質）
+local CELLS = { { 192, 288, 384 }, { 160, 224, 288 }, { 192, 288, 384 } }
+local cells = CELLS[kind + 1][q + 1]
+local reach_px = reach / 100 * math.max(w0, h0)
+
+-- 外へ育つなら、到達距離 + 2 セルだけ領域を広げる（セルの大きさは広げた後の長い辺で決まるので解いて求める）。
+-- 画素数（8388608）と最大の画像サイズで頭打ちにする
+if rng ~= 1 then
+  local pad = (reach_px + 2 * math.max(w0, h0) / cells) / (1 - 4 / cells)
+  local M = 8388608
+  local pm = (-2 * (w0 + h0) + math.sqrt(4 * (w0 + h0) ^ 2 - 16 * (w0 * h0 - M))) / 8
+  local imax = obj.getinfo("image_max")
+  pad = math.floor(math.max(0, math.min(pad, pm, (imax - math.max(w0, h0)) / 2)))
+  if pad > 0 then
+    obj.effect("領域拡張", "上", pad, "下", pad, "左", pad, "右", pad, "塗りつぶし", 0)
+  end
+end
+local W, H = obj.w, obj.h
+local cell = math.max(W, H) / cells
+local hex = (kind == 0) and 1 or 0
+local cy = (hex == 1) and cell * 0.8660254 or cell
+local gw, gh = math.ceil(W / cell), math.ceil(H / cy)
+
+obj.copybuffer("cache:ci/src", "object")
+obj.clearbuffer("cache:ci/grid", gw, gh)
+obj.pixelshader("ps_ci_down", "cache:ci/grid", {"cache:ci/src"}, { W, H, cell, cy, hex }, "copy", "clamp")
+local data, dw, dh = obj.getpixeldata("cache:ci/grid")
+if data == nil or dw ~= gw or dh ~= gh then return end
+local p1, p2, p3, p4, p5 = 0, 0, 0, 0, 0
+if kind == 0 then
+  p1, p2 = dendrite / 100, facet / 100
+elseif kind == 1 then
+  p1, p2, p3, p4, p5 = water / 100, fiber / 100, sizing / 100, viscosity / 100, dry / 100
+else
+  p1, p2, p3 = fill / 100, extend / 100, amount / 100
+end
+local max_step = mod.grow(data, gw, gh, kind, rng, q, reach_px / cell, jitter / 100, seed, p1, p2, p3, p4, p5)
+if max_step == nil or max_step < 1 then return end
+obj.putpixeldata("cache:ci/grid", data, gw, gh)
+local show = progress / 100 * max_step
+local r, g, b = RGB(ink_color or 0x1e1a18)
+obj.pixelshader("ps_ci_ink", "object", {"cache:ci/src", "cache:ci/grid"}, {
+  r / 255, g / 255, b / 255, strength / 100,
+  W, H, gw, gh, cell, cy, show, hex, rng,
+  density / 100, scratch / 100, seed,
+}, "copy", "clamp")
+
+@苔
+--information:苔@結晶とにじみ_H v1.00.1 by HexBrowns
+--label:HexScript
+--track@strength:強さ,0,100,100,0.1
+--track@progress:成長度,0,100,100,0.01
+--select@growth:育ち方=2,結晶=0,にじみ=1,枝分かれ=2
+--select@range:範囲=2,外側=0,内側=1,両方=2
+--select@quality:品質=1,標準=0,高品質=1,最高品質=2
+--group:育ち方の設定
+--track@reach:到達距離,1,400,10,0.1
+--track@jitter:ゆらぎ,0,100,60,0.1
+--track@seed:シード,0,10000,0,1
+--track@dendrite:樹枝化,0,100,60,0.1
+--hide@dendrite:growth~=0
+--track@facet:ファセット,0,100,40,0.1
+--hide@facet:growth~=0
+--track@water:水量,0,100,60,0.1
+--hide@water:growth~=1
+--track@fiber:繊維,0,100,50,0.1
+--hide@fiber:growth~=1
+--track@sizing:にじみ止め,0,100,30,0.1
+--hide@sizing:growth~=1
+--track@viscosity:粘度,0,100,30,0.1
+--hide@viscosity:growth~=1
+--track@dry:乾燥,0,100,40,0.1
+--hide@dry:growth~=1
+--track@fill:枝の詰まり,0,100,100,0.1
+--hide@fill:growth~=2
+--track@extend:枝の伸び,0,100,20,0.1
+--hide@extend:growth~=2
+--track@amount:量,0,100,60,0.1
+--hide@amount:growth~=2
+--group
+--group:見た目
+--color@moss_color:苔色,nil
+-- 苔色の未指定は苔の緑（0x5a8a2e）
+--color@shade_color:影色,0xffffff
+--track@fuzz:ふさふさ,0,100,50,0.1
+--track@relief:立体感,0,100,50,0.1
+--group
+--[[pixelshader@ps_ci_down:
+Texture2D src : register(t0);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float2 size;
+    float2 cell;
+    float hex;
+};
+// 格子のセルごとのアルファの平均（3x3 点）。六角格子は奇数の行が半セル右にずれる
+float4 ps_ci_down(float4 pos : SV_Position) : SV_Target {
+    float2 g = floor(pos.xy);
+    float shift = hex * 0.5 * fmod(g.y, 2.0);
+    float2 c = (g + float2(0.5 + shift, 0.5)) * cell;
+    float a = 0.0;
+    [unroll] for (int j = 0; j < 3; j++) {
+        [unroll] for (int i = 0; i < 3; i++) {
+            float2 p = c + (float2(float(i), float(j)) - 1.0) * cell / 3.0;
+            a += src.SampleLevel(smp, clamp(p, 0.5, size - 0.5) / size, 0).a;
+        }
+    }
+    return float4(a / 9.0, 0.0, 0.0, 1.0);
+}
+]]
+--[[pixelshader@ps_ci_moss:
+Texture2D src : register(t0);
+Texture2D grid : register(t1);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float3 moss_col;
+    float strength;
+    float3 shade_col;
+    float fuzz;
+    float2 size;
+    float2 gridsz;
+    float2 cell;
+    float show;
+    float hex;
+    float range_mode;
+    float relief;
+    float seed;
+};
+// セル q の 覆い（加わったステップ ≤ 見せるステップ）と 覆い × 厚み。格子の外は端のセル
+float2 ci_cov(int2 q) {
+    q = clamp(q, int2(0, 0), int2(gridsz) - int2(1, 1));
+    float3 v = round(grid.Load(int3(q, 0)).rgb * 255.0);
+    float c = saturate(show - (v.r * 256.0 + v.g) + 1.0);
+    return float2(c, c * v.b / 255.0);
+}
+// 1 行の中で横に補間（六角格子は奇数の行が半セル右）
+float2 ci_row(float2 p, float j) {
+    j = clamp(j, 0.0, gridsz.y - 1.0);
+    float gx = p.x / cell.x - 0.5 - hex * 0.5 * fmod(j, 2.0);
+    float i0 = floor(gx);
+    float2 a = ci_cov(int2(int(i0), int(j)));
+    float2 b = ci_cov(int2(int(i0) + 1, int(j)));
+    return lerp(a, b, gx - i0);
+}
+// 画素 p の 覆い（x）と厚み（y）
+float2 ci_sample(float2 p) {
+    float gy = p.y / cell.y - 0.5;
+    float j0 = floor(gy);
+    float2 r = lerp(ci_row(p, j0), ci_row(p, j0 + 1.0), gy - j0);
+    return float2(r.x, (r.x > 0.0001) ? r.y / r.x : 0.0);
+}
+// 範囲の重み（外側 = オブジェクトの外だけ、内側 = 中だけ、両方 = どこでも）
+float ci_mask(float a) {
+    return (range_mode < 0.5) ? 1.0 - a : ((range_mode < 1.5) ? a : 1.0);
+}
+
+float ci_hash(uint2 c, uint s) {
+    uint h = c.x * 1597334677u ^ c.y * 3812015801u ^ s * 2654435761u;
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return float(h >> 8) * (1.0 / 16777216.0);
+}
+float ci_noise(float2 p, uint s) {
+    float2 i = floor(p);
+    float2 f = p - i;
+    float2 u = f * f * (3.0 - 2.0 * f);
+    uint2 c = uint2(int2(i));
+    float a = ci_hash(c, s);
+    float b = ci_hash(c + uint2(1u, 0u), s);
+    float d = ci_hash(c + uint2(0u, 1u), s);
+    float e = ci_hash(c + uint2(1u, 1u), s);
+    return lerp(lerp(a, b, u.x), lerp(d, e, u.x), u.y);
+}
+
+float moss_h(float2 p) {
+    float2 c = ci_sample(p);
+    return c.x * (0.3 + 0.7 * c.y);
+}
+// 苔: 覆いの縁を細かいノイズでけば立たせ、厚い所ほど明るい苔色、薄い所は影色。厚みを高さにして左上から照らす
+float4 ps_ci_moss(float4 pos : SV_Position) : SV_Target {
+    float2 p = pos.xy;
+    float4 s0 = src.Load(int3(int2(p), 0));
+    float2 c = ci_sample(p);
+    float mk = ci_mask(s0.a);
+    if (mk * c.x <= 0.0) {
+        return s0;
+    }
+    uint s = (uint)seed;
+    float n1 = ci_noise(p / 2.2, s);
+    float n2 = ci_noise(p / 9.0, s + 3u);
+    float cov = smoothstep(0.42, 0.58, c.x + fuzz * (n1 - 0.5) * 0.9);
+    float hl = moss_h(p - float2(2.0, 0.0));
+    float hr = moss_h(p + float2(2.0, 0.0));
+    float hu = moss_h(p - float2(0.0, 2.0));
+    float hd = moss_h(p + float2(0.0, 2.0));
+    float3 n = normalize(float3(-(hr - hl) * 4.0 * relief, -(hd - hu) * 4.0 * relief, 1.0));
+    float lit = saturate(dot(n, normalize(float3(-0.5, -0.6, 0.62))));
+    float3 col = lerp(shade_col, moss_col, saturate(c.y * 0.8 + (n2 - 0.5) * 0.6 + n1 * 0.25));
+    col = saturate(col * (0.55 + 0.6 * lit) * (0.85 + 0.3 * n1));
+    float ia = saturate(cov * mk * strength);
+    return float4(col * ia, ia) + s0 * (1.0 - ia);
+}
+]]
+
+local obj, math = obj, math
+
+-- 苔: 縁から苔が広がる。縁はけば立ち、厚い所ほど明るい
+-- 流れ: 外へ育つなら領域を広げる → 格子へ縮めてアルファを読み戻す → crystal_ink.mod2 が育ち方を回して同じ領域へ書き戻す
+-- → 格子を戻して描く（ps_ci_moss）
+
+if strength <= 0 or progress <= 0 then return end
+local w0, h0 = obj.w, obj.h
+if w0 < 2 or h0 < 2 then return end
+local G = _CRYSTAL_INK_H or { warned = {} }
+_CRYSTAL_INK_H = G
+local mod = obj.module("crystal_ink")
+if not mod then
+  if not G.warned.mod then
+    G.warned.mod = true
+    print("@warn", "[苔@結晶とにじみ_H] crystal_ink.mod2 が見つかりません（Script/CrystalInk_H/）")
+  end
+  return
+end
+
+local kind = math.floor(growth + 0.5)
+local rng = math.floor(range + 0.5)
+local q = math.floor(quality + 0.5)
+-- 格子の長い辺のセル数（育ち方 × 品質）
+local CELLS = { { 192, 288, 384 }, { 160, 224, 288 }, { 192, 288, 384 } }
+local cells = CELLS[kind + 1][q + 1]
+local reach_px = reach / 100 * math.max(w0, h0)
+
+-- 外へ育つなら、到達距離 + 2 セルだけ領域を広げる（セルの大きさは広げた後の長い辺で決まるので解いて求める）。
+-- 画素数（8388608）と最大の画像サイズで頭打ちにする
+if rng ~= 1 then
+  local pad = (reach_px + 2 * math.max(w0, h0) / cells) / (1 - 4 / cells)
+  local M = 8388608
+  local pm = (-2 * (w0 + h0) + math.sqrt(4 * (w0 + h0) ^ 2 - 16 * (w0 * h0 - M))) / 8
+  local imax = obj.getinfo("image_max")
+  pad = math.floor(math.max(0, math.min(pad, pm, (imax - math.max(w0, h0)) / 2)))
+  if pad > 0 then
+    obj.effect("領域拡張", "上", pad, "下", pad, "左", pad, "右", pad, "塗りつぶし", 0)
+  end
+end
+local W, H = obj.w, obj.h
+local cell = math.max(W, H) / cells
+local hex = (kind == 0) and 1 or 0
+local cy = (hex == 1) and cell * 0.8660254 or cell
+local gw, gh = math.ceil(W / cell), math.ceil(H / cy)
+
+obj.copybuffer("cache:ci/src", "object")
+obj.clearbuffer("cache:ci/grid", gw, gh)
+obj.pixelshader("ps_ci_down", "cache:ci/grid", {"cache:ci/src"}, { W, H, cell, cy, hex }, "copy", "clamp")
+local data, dw, dh = obj.getpixeldata("cache:ci/grid")
+if data == nil or dw ~= gw or dh ~= gh then return end
+local p1, p2, p3, p4, p5 = 0, 0, 0, 0, 0
+if kind == 0 then
+  p1, p2 = dendrite / 100, facet / 100
+elseif kind == 1 then
+  p1, p2, p3, p4, p5 = water / 100, fiber / 100, sizing / 100, viscosity / 100, dry / 100
+else
+  p1, p2, p3 = fill / 100, extend / 100, amount / 100
+end
+local max_step = mod.grow(data, gw, gh, kind, rng, q, reach_px / cell, jitter / 100, seed, p1, p2, p3, p4, p5)
+if max_step == nil or max_step < 1 then return end
+obj.putpixeldata("cache:ci/grid", data, gw, gh)
+local show = progress / 100 * max_step
+local r1, g1, b1 = RGB(moss_color or 0x5a8a2e)
+local r2, g2, b2 = RGB(shade_color)
+obj.pixelshader("ps_ci_moss", "object", {"cache:ci/src", "cache:ci/grid"}, {
+  r1 / 255, g1 / 255, b1 / 255, strength / 100,
+  r2 / 255, g2 / 255, b2 / 255, fuzz / 100,
+  W, H, gw, gh, cell, cy, show, hex, rng,
+  relief / 100, seed,
+}, "copy", "clamp")
+
+@錆
+--information:錆@結晶とにじみ_H v1.00.1 by HexBrowns
+--label:HexScript
+--track@strength:強さ,0,100,100,0.1
+--track@progress:腐食度,0,100,100,0.01
+--select@growth:育ち方=1,結晶=0,にじみ=1,枝分かれ=2
+--select@range:範囲=1,外側=0,内側=1,両方=2
+--select@quality:品質=1,標準=0,高品質=1,最高品質=2
+--group:育ち方の設定
+--track@reach:到達距離,1,400,30,0.1
+--track@jitter:ゆらぎ,0,100,40,0.1
+--track@seed:シード,0,10000,0,1
+--track@dendrite:樹枝化,0,100,60,0.1
+--hide@dendrite:growth~=0
+--track@facet:ファセット,0,100,40,0.1
+--hide@facet:growth~=0
+--track@water:水量,0,100,70,0.1
+--hide@water:growth~=1
+--track@fiber:繊維,0,100,60,0.1
+--hide@fiber:growth~=1
+--track@sizing:にじみ止め,0,100,20,0.1
+--hide@sizing:growth~=1
+--track@viscosity:粘度,0,100,30,0.1
+--hide@viscosity:growth~=1
+--track@dry:乾燥,0,100,40,0.1
+--hide@dry:growth~=1
+--track@fill:枝の詰まり,0,100,70,0.1
+--hide@fill:growth~=2
+--track@extend:枝の伸び,0,100,20,0.1
+--hide@extend:growth~=2
+--track@amount:量,0,100,60,0.1
+--hide@amount:growth~=2
+--group
+--group:見た目
+--color@rust_color:錆色,nil
+-- 錆色の未指定は錆の茶（0x9a4416）
+--track@rust_amt:濃さ,0,100,85,0.1
+--track@rough:粗さ,0,100,50,0.1
+--track@rim:縁の明るさ,0,100,40,0.1
+--group
+--[[pixelshader@ps_ci_down:
+Texture2D src : register(t0);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float2 size;
+    float2 cell;
+    float hex;
+};
+// 格子のセルごとのアルファの平均（3x3 点）。六角格子は奇数の行が半セル右にずれる
+float4 ps_ci_down(float4 pos : SV_Position) : SV_Target {
+    float2 g = floor(pos.xy);
+    float shift = hex * 0.5 * fmod(g.y, 2.0);
+    float2 c = (g + float2(0.5 + shift, 0.5)) * cell;
+    float a = 0.0;
+    [unroll] for (int j = 0; j < 3; j++) {
+        [unroll] for (int i = 0; i < 3; i++) {
+            float2 p = c + (float2(float(i), float(j)) - 1.0) * cell / 3.0;
+            a += src.SampleLevel(smp, clamp(p, 0.5, size - 0.5) / size, 0).a;
+        }
+    }
+    return float4(a / 9.0, 0.0, 0.0, 1.0);
+}
+]]
+--[[pixelshader@ps_ci_rust:
+Texture2D src : register(t0);
+Texture2D grid : register(t1);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float3 rust_col;
+    float strength;
+    float2 size;
+    float2 gridsz;
+    float2 cell;
+    float show;
+    float hex;
+    float range_mode;
+    float rust_amt;
+    float rough;
+    float rim;
+    float seed;
+};
+// セル q の 覆い（加わったステップ ≤ 見せるステップ）と 覆い × 厚み。格子の外は端のセル
+float2 ci_cov(int2 q) {
+    q = clamp(q, int2(0, 0), int2(gridsz) - int2(1, 1));
+    float3 v = round(grid.Load(int3(q, 0)).rgb * 255.0);
+    float c = saturate(show - (v.r * 256.0 + v.g) + 1.0);
+    return float2(c, c * v.b / 255.0);
+}
+// 1 行の中で横に補間（六角格子は奇数の行が半セル右）
+float2 ci_row(float2 p, float j) {
+    j = clamp(j, 0.0, gridsz.y - 1.0);
+    float gx = p.x / cell.x - 0.5 - hex * 0.5 * fmod(j, 2.0);
+    float i0 = floor(gx);
+    float2 a = ci_cov(int2(int(i0), int(j)));
+    float2 b = ci_cov(int2(int(i0) + 1, int(j)));
+    return lerp(a, b, gx - i0);
+}
+// 画素 p の 覆い（x）と厚み（y）
+float2 ci_sample(float2 p) {
+    float gy = p.y / cell.y - 0.5;
+    float j0 = floor(gy);
+    float2 r = lerp(ci_row(p, j0), ci_row(p, j0 + 1.0), gy - j0);
+    return float2(r.x, (r.x > 0.0001) ? r.y / r.x : 0.0);
+}
+// 範囲の重み（外側 = オブジェクトの外だけ、内側 = 中だけ、両方 = どこでも）
+float ci_mask(float a) {
+    return (range_mode < 0.5) ? 1.0 - a : ((range_mode < 1.5) ? a : 1.0);
+}
+
+float ci_hash(uint2 c, uint s) {
+    uint h = c.x * 1597334677u ^ c.y * 3812015801u ^ s * 2654435761u;
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return float(h >> 8) * (1.0 / 16777216.0);
+}
+float ci_noise(float2 p, uint s) {
+    float2 i = floor(p);
+    float2 f = p - i;
+    float2 u = f * f * (3.0 - 2.0 * f);
+    uint2 c = uint2(int2(i));
+    float a = ci_hash(c, s);
+    float b = ci_hash(c + uint2(1u, 0u), s);
+    float d = ci_hash(c + uint2(0u, 1u), s);
+    float e = ci_hash(c + uint2(1u, 1u), s);
+    return lerp(lerp(a, b, u.x), lerp(d, e, u.x), u.y);
+}
+
+// 錆: 覆いの縁をノイズで荒らし、錆色の濃淡（暗い赤茶〜明るい橙）と点食のまだら。育っている先端の縁を明るい橙にする
+float4 ps_ci_rust(float4 pos : SV_Position) : SV_Target {
+    float2 p = pos.xy;
+    float4 s0 = src.Load(int3(int2(p), 0));
+    float2 c = ci_sample(p);
+    float mk = ci_mask(s0.a);
+    if (mk * c.x <= 0.0) {
+        return s0;
+    }
+    uint s = (uint)seed;
+    float f = 1.0 + rough * 2.0;
+    float n = ci_noise(p / (14.0 / f), s) * 0.5 + ci_noise(p / (5.0 / f), s + 1u) * 0.3 + ci_noise(p / (2.0 / f), s + 2u) * 0.2;
+    float t = smoothstep(0.38, 0.62, c.x + (n - 0.5) * (0.3 + 0.6 * rough));
+    float front = saturate(c.x * (1.0 - c.x) * 4.0) * (1.0 - t * 0.5);
+    float3 dark = rust_col * 0.45;
+    float3 light = saturate(rust_col * 1.35 + float3(0.08, 0.03, 0.0));
+    float3 col = lerp(dark, light, saturate(n * 1.3 - 0.15 + c.y * 0.3));
+    float pit = smoothstep(0.72, 0.9, ci_noise(p / 3.0, s + 5u));
+    col *= 1.0 - pit * 0.5;
+    float3 st0 = (s0.a > 0.0001) ? s0.rgb / s0.a : col;
+    float k = saturate(t * rust_amt * mk * strength);
+    float3 rgb = lerp(st0, col, k);
+    rgb = saturate(rgb + light * front * rim * mk * strength * 0.6);
+    float a = max(s0.a, saturate(t * mk * strength));
+    return float4(rgb * a, a);
+}
+]]
+
+local obj, math = obj, math
+
+-- 錆: 縁から錆が内側へ広がる。錆色の濃淡と点食のまだら、育つ先端は明るい橙
+-- 流れ: 外へ育つなら領域を広げる → 格子へ縮めてアルファを読み戻す → crystal_ink.mod2 が育ち方を回して同じ領域へ書き戻す
+-- → 格子を戻して描く（ps_ci_rust）
+
+if strength <= 0 or progress <= 0 then return end
+local w0, h0 = obj.w, obj.h
+if w0 < 2 or h0 < 2 then return end
+local G = _CRYSTAL_INK_H or { warned = {} }
+_CRYSTAL_INK_H = G
+local mod = obj.module("crystal_ink")
+if not mod then
+  if not G.warned.mod then
+    G.warned.mod = true
+    print("@warn", "[錆@結晶とにじみ_H] crystal_ink.mod2 が見つかりません（Script/CrystalInk_H/）")
+  end
+  return
+end
+
+local kind = math.floor(growth + 0.5)
+local rng = math.floor(range + 0.5)
+local q = math.floor(quality + 0.5)
+-- 格子の長い辺のセル数（育ち方 × 品質）
+local CELLS = { { 192, 288, 384 }, { 160, 224, 288 }, { 192, 288, 384 } }
+local cells = CELLS[kind + 1][q + 1]
+local reach_px = reach / 100 * math.max(w0, h0)
+
+-- 外へ育つなら、到達距離 + 2 セルだけ領域を広げる（セルの大きさは広げた後の長い辺で決まるので解いて求める）。
+-- 画素数（8388608）と最大の画像サイズで頭打ちにする
+if rng ~= 1 then
+  local pad = (reach_px + 2 * math.max(w0, h0) / cells) / (1 - 4 / cells)
+  local M = 8388608
+  local pm = (-2 * (w0 + h0) + math.sqrt(4 * (w0 + h0) ^ 2 - 16 * (w0 * h0 - M))) / 8
+  local imax = obj.getinfo("image_max")
+  pad = math.floor(math.max(0, math.min(pad, pm, (imax - math.max(w0, h0)) / 2)))
+  if pad > 0 then
+    obj.effect("領域拡張", "上", pad, "下", pad, "左", pad, "右", pad, "塗りつぶし", 0)
+  end
+end
+local W, H = obj.w, obj.h
+local cell = math.max(W, H) / cells
+local hex = (kind == 0) and 1 or 0
+local cy = (hex == 1) and cell * 0.8660254 or cell
+local gw, gh = math.ceil(W / cell), math.ceil(H / cy)
+
+obj.copybuffer("cache:ci/src", "object")
+obj.clearbuffer("cache:ci/grid", gw, gh)
+obj.pixelshader("ps_ci_down", "cache:ci/grid", {"cache:ci/src"}, { W, H, cell, cy, hex }, "copy", "clamp")
+local data, dw, dh = obj.getpixeldata("cache:ci/grid")
+if data == nil or dw ~= gw or dh ~= gh then return end
+local p1, p2, p3, p4, p5 = 0, 0, 0, 0, 0
+if kind == 0 then
+  p1, p2 = dendrite / 100, facet / 100
+elseif kind == 1 then
+  p1, p2, p3, p4, p5 = water / 100, fiber / 100, sizing / 100, viscosity / 100, dry / 100
+else
+  p1, p2, p3 = fill / 100, extend / 100, amount / 100
+end
+local max_step = mod.grow(data, gw, gh, kind, rng, q, reach_px / cell, jitter / 100, seed, p1, p2, p3, p4, p5)
+if max_step == nil or max_step < 1 then return end
+obj.putpixeldata("cache:ci/grid", data, gw, gh)
+local show = progress / 100 * max_step
+local r, g, b = RGB(rust_color or 0x9a4416)
+obj.pixelshader("ps_ci_rust", "object", {"cache:ci/src", "cache:ci/grid"}, {
+  r / 255, g / 255, b / 255, strength / 100,
+  W, H, gw, gh, cell, cy, show, hex, rng,
+  rust_amt / 100, rough / 100, rim / 100, seed,
+}, "copy", "clamp")
+
+@ひび
+--information:ひび@結晶とにじみ_H v1.00.1 by HexBrowns
+--label:HexScript
+--track@strength:強さ,0,100,100,0.1
+--track@progress:進行度,0,100,100,0.01
+--select@growth:育ち方=2,結晶=0,にじみ=1,枝分かれ=2
+--select@range:範囲=1,外側=0,内側=1,両方=2
+--select@quality:品質=1,標準=0,高品質=1,最高品質=2
+--group:育ち方の設定
+--track@reach:到達距離,1,400,100,0.1
+--track@jitter:ゆらぎ,0,100,40,0.1
+--track@seed:シード,0,10000,0,1
+--track@dendrite:樹枝化,0,100,60,0.1
+--hide@dendrite:growth~=0
+--track@facet:ファセット,0,100,40,0.1
+--hide@facet:growth~=0
+--track@water:水量,0,100,60,0.1
+--hide@water:growth~=1
+--track@fiber:繊維,0,100,50,0.1
+--hide@fiber:growth~=1
+--track@sizing:にじみ止め,0,100,30,0.1
+--hide@sizing:growth~=1
+--track@viscosity:粘度,0,100,30,0.1
+--hide@viscosity:growth~=1
+--track@dry:乾燥,0,100,40,0.1
+--hide@dry:growth~=1
+--track@fill:枝の詰まり,0,100,0,0.1
+--hide@fill:growth~=2
+--track@extend:枝の伸び,0,100,80,0.1
+--hide@extend:growth~=2
+--track@amount:量,0,100,40,0.1
+--hide@amount:growth~=2
+--group
+--group:見た目
+--color@crack_color:ひびの色,nil
+-- ひびの色の未指定は黒に近い茶（0x1a1410）
+--track@crack_w:太さ,0,10,2,0.1
+--track@rim:縁の明るさ,0,100,40,0.1
+--group
+--[[pixelshader@ps_ci_down:
+Texture2D src : register(t0);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float2 size;
+    float2 cell;
+    float hex;
+};
+// 格子のセルごとのアルファの平均（3x3 点）。六角格子は奇数の行が半セル右にずれる
+float4 ps_ci_down(float4 pos : SV_Position) : SV_Target {
+    float2 g = floor(pos.xy);
+    float shift = hex * 0.5 * fmod(g.y, 2.0);
+    float2 c = (g + float2(0.5 + shift, 0.5)) * cell;
+    float a = 0.0;
+    [unroll] for (int j = 0; j < 3; j++) {
+        [unroll] for (int i = 0; i < 3; i++) {
+            float2 p = c + (float2(float(i), float(j)) - 1.0) * cell / 3.0;
+            a += src.SampleLevel(smp, clamp(p, 0.5, size - 0.5) / size, 0).a;
+        }
+    }
+    return float4(a / 9.0, 0.0, 0.0, 1.0);
+}
+]]
+--[[pixelshader@ps_ci_crack:
+Texture2D src : register(t0);
+Texture2D grid : register(t1);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float3 crack_col;
+    float strength;
+    float2 size;
+    float2 gridsz;
+    float2 cell;
+    float show;
+    float hex;
+    float range_mode;
+    float width_px;
+    float rim;
+};
+// セル q の中心（画素）。六角格子は奇数の行が半セル右
+float2 ck_center(int2 q) {
+    return (float2(q) + float2(0.5 + hex * 0.5 * fmod(float(q.y), 2.0), 0.5)) * cell;
+}
+// セル q の 見せるか（x）・核か（y）・厚み（z）。格子の外は見せない
+float3 ck_cell(int2 q) {
+    if (q.x < 0 || q.y < 0 || q.x >= int(gridsz.x) || q.y >= int(gridsz.y)) {
+        return float3(0.0, 0.0, 0.0);
+    }
+    float3 v = round(grid.Load(int3(q, 0)).rgb * 255.0);
+    float st = v.r * 256.0 + v.g;
+    return float3((st <= show) ? 1.0 : 0.0, (st < 0.5) ? 1.0 : 0.0, v.b / 255.0);
+}
+float ck_seg(float2 p, float2 a, float2 b) {
+    float2 ab = b - a;
+    float t = saturate(dot(p - a, ab) / max(dot(ab, ab), 1e-6));
+    return length(p - a - ab * t);
+}
+float ci_mask(float a) {
+    return (range_mode < 0.5) ? 1.0 - a : ((range_mode < 1.5) ? a : 1.0);
+}
+// ひび: 見せているセルどうし（核どうしは除く）の中心を線で結び、厚い枝ほど太く描く。線の外側の細い帯を明るくして縁にする
+float4 ps_ci_crack(float4 pos : SV_Position) : SV_Target {
+    float2 p = pos.xy;
+    float4 s0 = src.Load(int3(int2(p), 0));
+    float mk = ci_mask(s0.a);
+    if (mk <= 0.0) {
+        return s0;
+    }
+    int2 b0 = int2(floor(float2(p.x / cell.x - 0.5, p.y / cell.y - 0.5)));
+    float core = 0.0;
+    float halo = 0.0;
+    [unroll] for (int k = 0; k < 16; k++) {
+        int2 q = b0 + int2(k - (k / 4) * 4 - 1, k / 4 - 1);
+        float3 a = ck_cell(q);
+        if (a.x > 0.5) {
+            float2 ca = ck_center(q);
+            [unroll] for (int e = 0; e < 4; e++) {
+                int2 d = (e == 0) ? int2(1, 0) : ((e == 1) ? int2(0, 1) : ((e == 2) ? int2(1, 1) : int2(-1, 1)));
+                float3 b = ck_cell(q + d);
+                if (b.x > 0.5 && (a.y + b.y) < 1.5) {
+                    float wv = max(width_px * (0.35 + 0.65 * max(a.z * (1.0 - a.y), b.z * (1.0 - b.y))), 0.6);
+                    float dist = ck_seg(p, ca, ck_center(q + d));
+                    core = max(core, saturate(wv * 0.5 - dist + 0.5));
+                    halo = max(halo, saturate(wv * 0.5 + 1.5 - dist + 0.5));
+                }
+            }
+        }
+    }
+    float k1 = saturate(core * mk * strength);
+    float k2 = saturate((halo - core) * rim * mk * strength);
+    float3 st0 = (s0.a > 0.0001) ? s0.rgb / s0.a : crack_col;
+    float3 rgb = st0 + (1.0 - st0) * k2 * 0.5;
+    rgb = lerp(rgb, crack_col, k1);
+    float a = max(s0.a, k1);
+    return float4(rgb * a, a);
+}
+]]
+
+local obj, math = obj, math
+
+-- ひび: 縁からひびが走る。枝の太さで線を太くし、線の脇を明るくして縁にする
+-- 流れ: 外へ育つなら領域を広げる → 格子へ縮めてアルファを読み戻す → crystal_ink.mod2 が育ち方を回して同じ領域へ書き戻す
+-- → 格子を戻して描く（ps_ci_crack）
+
+if strength <= 0 or progress <= 0 then return end
+local w0, h0 = obj.w, obj.h
+if w0 < 2 or h0 < 2 then return end
+local G = _CRYSTAL_INK_H or { warned = {} }
+_CRYSTAL_INK_H = G
+local mod = obj.module("crystal_ink")
+if not mod then
+  if not G.warned.mod then
+    G.warned.mod = true
+    print("@warn", "[ひび@結晶とにじみ_H] crystal_ink.mod2 が見つかりません（Script/CrystalInk_H/）")
+  end
+  return
+end
+
+local kind = math.floor(growth + 0.5)
+local rng = math.floor(range + 0.5)
+local q = math.floor(quality + 0.5)
+-- 格子の長い辺のセル数（育ち方 × 品質）
+local CELLS = { { 192, 288, 384 }, { 160, 224, 288 }, { 192, 288, 384 } }
+local cells = CELLS[kind + 1][q + 1]
+local reach_px = reach / 100 * math.max(w0, h0)
+
+-- 外へ育つなら、到達距離 + 2 セルだけ領域を広げる（セルの大きさは広げた後の長い辺で決まるので解いて求める）。
+-- 画素数（8388608）と最大の画像サイズで頭打ちにする
+if rng ~= 1 then
+  local pad = (reach_px + 2 * math.max(w0, h0) / cells) / (1 - 4 / cells)
+  local M = 8388608
+  local pm = (-2 * (w0 + h0) + math.sqrt(4 * (w0 + h0) ^ 2 - 16 * (w0 * h0 - M))) / 8
+  local imax = obj.getinfo("image_max")
+  pad = math.floor(math.max(0, math.min(pad, pm, (imax - math.max(w0, h0)) / 2)))
+  if pad > 0 then
+    obj.effect("領域拡張", "上", pad, "下", pad, "左", pad, "右", pad, "塗りつぶし", 0)
+  end
+end
+local W, H = obj.w, obj.h
+local cell = math.max(W, H) / cells
+local hex = (kind == 0) and 1 or 0
+local cy = (hex == 1) and cell * 0.8660254 or cell
+local gw, gh = math.ceil(W / cell), math.ceil(H / cy)
+
+obj.copybuffer("cache:ci/src", "object")
+obj.clearbuffer("cache:ci/grid", gw, gh)
+obj.pixelshader("ps_ci_down", "cache:ci/grid", {"cache:ci/src"}, { W, H, cell, cy, hex }, "copy", "clamp")
+local data, dw, dh = obj.getpixeldata("cache:ci/grid")
+if data == nil or dw ~= gw or dh ~= gh then return end
+local p1, p2, p3, p4, p5 = 0, 0, 0, 0, 0
+if kind == 0 then
+  p1, p2 = dendrite / 100, facet / 100
+elseif kind == 1 then
+  p1, p2, p3, p4, p5 = water / 100, fiber / 100, sizing / 100, viscosity / 100, dry / 100
+else
+  p1, p2, p3 = fill / 100, extend / 100, amount / 100
+end
+local max_step = mod.grow(data, gw, gh, kind, rng, q, reach_px / cell, jitter / 100, seed, p1, p2, p3, p4, p5)
+if max_step == nil or max_step < 1 then return end
+obj.putpixeldata("cache:ci/grid", data, gw, gh)
+local show = progress / 100 * max_step
+local r, g, b = RGB(crack_color or 0x1a1410)
+obj.pixelshader("ps_ci_crack", "object", {"cache:ci/src", "cache:ci/grid"}, {
+  r / 255, g / 255, b / 255, strength / 100,
+  W, H, gw, gh, cell, cy, show, hex, rng,
+  crack_w, rim / 100,
+}, "copy", "clamp")

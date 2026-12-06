@@ -1,4 +1,4 @@
---information:偽被写界深度_H v1.00 by HexBrowns
+--information:偽被写界深度_H v1.00.1 by HexBrowns
 --label:HexScript
 --filter
 
@@ -10,7 +10,8 @@
 --check@lens:ﾚﾝｽﾞﾌﾞﾗｰ,0
 --check@fd:ﾌｪｰﾄﾞ,0
 --value@fdp:ﾌｪｰﾄﾞ%,100
---color@nearcol:色(近),0xffffff
+--color@nearcol:色(近),nil
+-- 色(近)の未指定は白（0xffffff）
 --check@ncinv:色(近)無効,0
 --color@farcol:色(遠),0xffffff
 --check@fcinv:色(遠)無効,0
@@ -177,9 +178,9 @@ if obj.alpha > 0 then
 
   local color_am = color_amount * 0.01
   if color_am > 0 then
-    -- 色(近)/色(遠) は既定値が 0xffffff なので nil にはならない（原作の分岐をそのまま残す）
+    -- 色(近) の未指定は白。色(遠) は既定値が 0xffffff なので nil にならない（原作の分岐を残す）
     if nearcol == nil then
-      nearcol = HSV(120 * alp, 50 + 30 * (1 - alp), 40 + 40 * (1 - alp))
+      nearcol = 0xffffff
     end
     if farcol == nil then
       farcol = HSV(120 + 95 * (1 - alp), 50 + 30 * (1 - alp), 90 - 20 * (1 - alp))

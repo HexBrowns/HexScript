@@ -140,7 +140,7 @@ local cell_h = block_h > 0 and block_h or block_size
 
 -- v1.31: 領域を広げる量を決める（オブジェクトの外枠でずれた画素が切れないように）
 --   正本。@ハレーション / @アナモルフィックフレア / @リキッドディストーション / @シマー /
---   @バレル歪みPremium の plan_pad は同じ複製（変更時は 6 つとも直す）。考え方は @光学系ボケ v1.02 と同じ
+--   @バレル歪みPremium の plan_pad は同じ複製（変更時は 6 つとも直す）。考え方は @光学系ボケ_H v1.02 と同じ
 --   - フィルタオブジェクトは大きさを変えられないので広げない（ルール au2-filter-object）
 --   - 上下・左右をそれぞれ同じだけ広げるので、元の画像は同じ位置に残る（中心はずれない）
 --   - 広げた画像は image_max に収める。cost は cache と tempbuffer に確保する合計ドット数を返す関数で、
@@ -187,7 +187,7 @@ else
 end
 
 @グレイン
---information:グレイン@Filters_H v1.30 by HexBrowns
+--information:グレイン@Filters_H v1.31.1 by HexBrowns
 --label:HexScript
 --filter
 --track@intensity:強度,0,100,10,0.1
@@ -205,7 +205,15 @@ end
 --   点 … 組み込みの乱数（256x256）を点で読む。粒サイズが小さいと四角い粒、256 マスごとに模様が繰り返す
 --   補間 … 同じ乱数を 4 点のバイリニアで読む。丸く柔らかい粒。1 画素あたりのばらつきは 点 と同じになるよう重みで割り戻す
 --   ハッシュ … 乱数を使わずマスの番号の整数ハッシュで決める。粒の形は 点 と同じ四角で、模様が繰り返さない
--- 検証器: AI/scripts/Filters_H/verify_noise_modes.py
+-- v1.31.0: 柔らかさを作り直した（振幅を保つ・格子状の相関を消す・カラーでは G と B にも掛ける）。
+--   点・補間の模様は 256 マスのタイルごとにずらし、粒サイズの 256 倍ごとの繰り返しを消した。
+--   柔らかさ 0 なら画像の左上 256 マス（粒サイズ 1 なら 256 画素）は v1.30 と同じで、その外は別の粒になる（ばらつきは同じ）。
+-- v1.31.1: 柔らかさを、値を動かすと模様が連続して変わる式にした（大きさが 2 倍ずつ違う 2 つの粒の混ぜ合わせ。
+--   点・ハッシュの柔らかさ 10 までは、柔らかさ 0 の粒と 2 倍の大きさの粒を混ぜる）。柔らかさ 0 の絵は v1.31.0 と同じ。
+--   柔らかさを上げた絵の模様は v1.31.0 と違い、同じ値の粒は少し大きくなる
+--   （点の机上の値で柔らかさ 10 は 1.14 倍、20 は 1.5 倍、50 は 1.2 倍、100 は 1.04 倍。ばらつきは同じ）。
+--   issue: AI/scripts/Filters_H/issues/20261203_grain_softness_and_repeat.md
+-- 検証器: AI/scripts/Filters_H/verify_noise_modes.py / verify_grain_soft.py
 --[[pixelshader@grain:
 Texture2D src : register(t0);
 Texture2D noise_tex : register(t1);
@@ -221,42 +229,103 @@ cbuffer constant0 : register(b0) {
     float noise_offset;
     float read_mode;
 };
-// v1.30 粒の読み方（正本。@ノイズオーバーレイ の read_noise_no は同じ式の複製。変更時は両方を直す）
-float hash_cell_gr(int2 c) {
+// v1.30 粒の読み方（正本。@ノイズオーバーレイ の read_noise_no は v1.30 の式の複製）
+// v1.31.0: 256 マスごとの繰り返しを消すため、点・補間はタイル（256 マス）ごとに読む位置をずらした。
+// @ノイズオーバーレイ の read_noise_no は v1.30 の式のまま（この版では直していない）。
+uint hash_u_gr(int2 c) {
     uint h = ((uint)c.x * 1597334677u) ^ ((uint)c.y * 3812015801u);
     h = h ^ (h >> 16);
     h = h * 2246822519u;
     h = h ^ (h >> 13);
     h = h * 3266489917u;
     h = h ^ (h >> 16);
-    return (float)(h & 0x00ffffffu) / 16777216.0;
+    return h;
+}
+float hash_cell_gr(int2 c) {
+    return (float)(hash_u_gr(c) & 0x00ffffffu) / 16777216.0;
+}
+// マス c の値。点・補間は組み込みの乱数（256x256）を、タイルごとにハッシュでずらして読む。
+// タイル (0,0)（と左上の端の -1）はずらさないので、画像の左上 256 マスは v1.30 と同じ値になる。
+float cell_gr(int2 c) {
+    float r = 0.0;
+    [branch] if (read_mode > 1.5) {
+        r = hash_cell_gr(c);
+    } else {
+        int2 t = (int2)floor(float2(c) / 256.0);
+        int2 l = c - t * 256;
+        int2 tt = max(t, int2(0, 0));
+        uint2 o = uint2(0u, 0u);
+        if (tt.x != 0 || tt.y != 0) {
+            uint ht = hash_u_gr(tt + int2(7919, 104729));
+            o = uint2(ht & 255u, (ht >> 8) & 255u);
+        }
+        r = noise_tex.Load(int3(int2((uint(l.x) + o.x) & 255u, (uint(l.y) + o.y) & 255u), 0)).r;
+    }
+    return r;
+}
+// マスの中心（+0.5）を格子点にしたバイリニア。4 点の重みの 2 乗和でばらつきが縮むので割り戻す
+// （マスの中心では 1 で 点 と同じ値）。返すのは 0.5 を引いた値（saturate 前）。o は読むマスの番号のずらし
+float bilin_raw_gr(float2 p, int2 o) {
+    float2 q = p - 0.5;
+    float2 fl = floor(q);
+    float2 f = q - fl;
+    int2 c = (int2)fl + o;
+    float a = cell_gr(c);
+    float b = cell_gr(c + int2(1, 0));
+    float e = cell_gr(c + int2(0, 1));
+    float d = cell_gr(c + int2(1, 1));
+    float bl = lerp(lerp(a, b, f.x), lerp(e, d, f.x), f.y);
+    float2 w2 = (1.0 - f) * (1.0 - f) + f * f;
+    return (bl - 0.5) * rsqrt(max(w2.x * w2.y, 0.0625));
+}
+float bilin_gr(float2 p) {
+    return saturate(0.5 + bilin_raw_gr(p, int2(0, 0)));
 }
 float read_grain_gr(float2 p) {
     float r = 0.0;
-    [branch] if (read_mode < 0.5) {
-        r = noise_tex.Load(int3(int2(uint(p.x) % 256, uint(p.y) % 256), 0)).r;
-    } else if (read_mode < 1.5) {
-        // マスの中心（+0.5）を格子点にしたバイリニア。端は 256 で折り返す（点 と同じ周期）
-        float2 q = p - 0.5;
-        float2 fl = floor(q);
-        float2 f = q - fl;
-        int2 c = (int2)fl;
-        uint x0 = (uint)(c.x + 1024) % 256u;
-        uint y0 = (uint)(c.y + 1024) % 256u;
-        uint x1 = (x0 + 1u) % 256u;
-        uint y1 = (y0 + 1u) % 256u;
-        float a = noise_tex.Load(int3(int2(x0, y0), 0)).r;
-        float b = noise_tex.Load(int3(int2(x1, y0), 0)).r;
-        float e = noise_tex.Load(int3(int2(x0, y1), 0)).r;
-        float d = noise_tex.Load(int3(int2(x1, y1), 0)).r;
-        float bl = lerp(lerp(a, b, f.x), lerp(e, d, f.x), f.y);
-        // 4 点の重みの 2 乗和でばらつきが縮むので割り戻す（マスの中心では 1 で 点 と同じ値）
-        float2 w2 = (1.0 - f) * (1.0 - f) + f * f;
-        r = saturate(0.5 + (bl - 0.5) * rsqrt(max(w2.x * w2.y, 0.0625)));
+    [branch] if (read_mode > 0.5 && read_mode < 1.5) {
+        r = bilin_gr(p);
     } else {
-        r = hash_cell_gr((int2)floor(p));
+        r = cell_gr((int2)floor(p));
     }
     return r;
+}
+// v1.31.1 柔らかさ。h = 柔らかさ × 10。どの区間のつなぎ目でも値が連続する。
+//   P   : 柔らかさ 0 の 1 タップ
+//   F_k : 大きさ 2^k のマスのバイリニア（マスの番号を (4099, 7907) × k だけずらして別の粒を読む。F_0 はずらし 0）
+//   h <= 0.001         : P
+//   点・ハッシュ h <= 1: P と F_1 を cos(πh/2) と sin(πh/2) で混ぜる（粒の位置の端数がどこでも同じ程度に効く）
+//   点・ハッシュの h > 1 と補間の全域: z = 1 + h。k = floor(log2 z)、u = frac(log2 z) として
+//   F_k と F_(k+1) を cos(πu/2) と sin(πu/2) で混ぜる
+//   混ぜる 2 つは別の粒で、重みの 2 乗和が 1 なので振幅が保たれる
+float soft_gr(float2 p, float h) {
+    bool is_interp = read_mode > 0.5 && read_mode < 1.5;
+    float v = 0.5;
+    [branch] if (h <= 0.001) {
+        [branch] if (is_interp) {
+            v = bilin_gr(p);
+        } else {
+            v = cell_gr((int2)floor(p));
+        }
+    } else if (!is_interp && h <= 1.0) {
+        float th1 = h * 1.57079632679;
+        float a = cell_gr((int2)floor(p)) - 0.5;
+        float b = bilin_raw_gr(p / 2.0, int2(4099, 7907));
+        v = saturate(0.5 + cos(th1) * a + sin(th1) * b);
+    } else {
+        float z = 1.0 + h;
+        float lz = max(log2(z), 0.0);
+        float k = floor(lz);
+        float th = (lz - k) * 1.57079632679;
+        float t = 0.0;
+        [loop] for (int i = 0; i < 2; i++) {
+            int n = (int)k + i;
+            float wn = (i == 0) ? cos(th) : sin(th);
+            t += wn * bilin_raw_gr(p / (float)(1 << n), int2(4099, 7907) * n);
+        }
+        v = saturate(0.5 + t);
+    }
+    return v;
 }
 float4 grain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float4 col = src.Load(int3(pos.xy, 0));
@@ -269,21 +338,17 @@ float4 grain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float2 nuv_r = nuv;
     float2 nuv_g = nuv + float2(85.37, 127.91);
     float2 nuv_b = nuv + float2(213.45, 67.23);
-    float noise_r = read_grain_gr(nuv_r);
-    float noise_g = read_grain_gr(nuv_g);
-    float noise_b = read_grain_gr(nuv_b);
-    if (softness >= 0.01) {
-        noise_r = (
-            read_grain_gr(nuv_r + float2(-s, -s)) +
-            read_grain_gr(nuv_r + float2( s, -s)) +
-            read_grain_gr(nuv_r + float2(-s,  s)) +
-            read_grain_gr(nuv_r + float2( s,  s)) +
-            read_grain_gr(nuv_r + float2(-s,  0)) +
-            read_grain_gr(nuv_r + float2( s,  0)) +
-            read_grain_gr(nuv_r + float2( 0, -s)) +
-            read_grain_gr(nuv_r + float2( 0,  s)) +
-            noise_r
-        ) / 9.0;
+    // v1.31.0: 柔らかさを G・B にも掛ける（v1.30 までは R だけ）。モノクロでは R だけを読む
+    float noise_r = 0.5;
+    float noise_g = 0.5;
+    float noise_b = 0.5;
+    int nch = (color_mode > 0.5) ? 3 : 1;
+    [loop] for (int ch = 0; ch < nch; ch++) {
+        float2 pp = (ch == 0) ? nuv_r : ((ch == 1) ? nuv_g : nuv_b);
+        float v = soft_gr(pp, s);
+        if (ch == 0) noise_r = v;
+        else if (ch == 1) noise_g = v;
+        else noise_b = v;
     }
     if (color_mode < 0.5) {
         float n = (noise_r - 0.5) * 2.0;
@@ -369,7 +434,7 @@ end
 obj.copybuffer("object", "tempbuffer")
 
 @ハレーション
---information:ハレーション@Filters_H v2.0.0 by HexBrowns
+--information:ハレーション@Filters_H v2.1.2 by HexBrowns
 --label:HexScript
 --filter
 --track@threshold:しきい値,0,100,70,0.1
@@ -378,13 +443,25 @@ obj.copybuffer("object", "tempbuffer")
 --track@hue_shift:色相シフト,-180,180,15,0.1
 --track@saturation:彩度,0,200,120,0.1
 --select@color_space:色空間=3,HSV=3,Oklch=7
---color@tint:色合い,0xFF8866
+--color@tint:色合い,0xffffff
 --select@blend_mode:合成=0,加算=0,オーバーレイ=1,スクリーン=2
 --select@blur_engine:ぼかし方式=0,標準=0,高品質(Basic_S)=1,高品質(光学系ボケ)=2
 --check@preview_mode:プレビューモード,1
 --track@knee:しきい値の幅,0,50,10,0.1
 --track@core_tint:芯の色合い,0,100,40,0.1
 --check@linear:リニアで合成,1
+--select@render_ver:描き方=2,v2=2,v1互換=1
+--hide@knee:render_ver==1
+--hide@core_tint:render_ver==1
+--hide@linear:render_ver==1
+-- v2.1.0: 描き方（末尾）を足した。v1互換 は v1.61 の絵をそのまま描く（v1.61 の本文の Lua と合成のシェーダーを halation_v1 と
+--   ps_halation_blend_v1 に写した。抜き出しは ps_halation_pure の v1 の分岐 halation_pure_px_v1。しきい値の幅・芯の色合い・
+--   リニアで合成 は v1互換 では使わないので隠す）。初期値は v2（保存値に 描き方 が無い作品も v2 で描く）。v1.61 までの作品を
+--   v1.61 の絵に戻すには、描き方を v1互換 にする（制作プロジェクトの複製へ書く道具: AI/tools/migrate_halation_v1.py。dry-run が既定）。
+--   cache を減らした（v2）: 足し合わせを使い終えた段の名前へ書き戻し、読み終えた段を 1x1 に縮める。同時に持つ大きさの最大が
+--   「元 + 段 0〜3 + 足し合わせ」から「元 + 段 0〜4」になる（足し合わせは段 1 ほど、段 4 は段 1 の 1/64 以下）。描く絵は v2.0.0 と同じ。
+--   obj.effect の回数（ぼかし 5 回と領域拡張）は絵を変えずに減らせないので v2.0.0 のまま。
+--   検証器: AI/scripts/Filters_H/verify_halation_v2.py（v1互換が v1.61 と同じ呼び出し・同じ絵になることも見る）
 -- v2.0.0: 作り替えた（既存の作品の見た目は変わる。項目名と選択肢は v1.61 のまま。新しい 3 項目は末尾）。
 --   フィルタオブジェクトで明るい文字の周りに縁のはっきりした平らな板が出ていた不具合を直した。原因は合成で
 --   ハローを α で割り戻していた（halo.rgb / halo.a）ことで、α が 0.001 を超える範囲の全体に同じ色が全量足されていた。
@@ -402,7 +479,7 @@ obj.copybuffer("object", "tempbuffer")
 --   プレビューモード: 段をすべてさらに 2 倍縮小する（画素 1/4・ぼかしの範囲 1/2）。
 --   cache は 元・段 0〜3・足し合わせ の 6 枚。検証器: AI/scripts/Filters_H/verify_halation_v2.py
 --   （v1.61 までの検証器は v1.61 を固定したコミットから読む。verify_halation_speed.py ほか）
--- v1.61: ぼかし方式に「高品質(光学系ボケ)」を末尾へ足した（小数ぼかし@光学系ボケ。引数は 小数ぼかし@Basic_S と同じ 範囲・分布・サイズ固定）。
+-- v1.61: ぼかし方式に「高品質(光学系ボケ)」を末尾へ足した（小数ぼかし@光学系ボケ_H。引数は 小数ぼかし@Basic_S と同じ 範囲・分布・サイズ固定）。
 --   「高品質(Basic_S)」を選んで Basic_S が入っていないときの落ち先を、標準の前に光学系ボケへ入れた（Basic_S → 光学系ボケ → 標準）。
 --   「高品質(光学系ボケ)」を選んで光学系ボケが使えないときは標準へ落ちる。使えると確かめた結果の覚え（v1.51）は効果ごとに持つ。
 --   光学系ボケの「プレビューモード」には、この効果のプレビューモードの状態を渡す（編集画面のプレビューで切ると光学系ボケも通常の品質で描く。出力は常に通常）。
@@ -445,6 +522,10 @@ cbuffer constant0 : register(b0) {
     float color_space;
     float linear_on;  // v2.0.0: 1 なら発光をリニアにして出す
     float cb_taps;    // v1.50: 1 行・1 列あたりに読む画素の数（縮小しないなら 1）
+    float legacy;     // v2.1.0: 1 なら v1互換（halation_pure_px_v1。色合いをここで掛ける）
+    float tint_r;     // v2.1.0: v1互換の色合い（v2 では使わない）
+    float tint_g;
+    float tint_b;
 };
 // ==== colorspace.hlsl ここから（AI/tools/sync_colorspace.py が書き写す。直すのは正本） ====
 // colorspace.hlsl v1.01 — 色空間の変換・補間・色相回転・色差（HexBrowns）
@@ -929,6 +1010,27 @@ float4 halation_pure_px(float4 c) {
     if (linear_on > 0.5) light = cs_to_linear(min(halo, 1.0));
     return float4(light * intensity * c.a, amt * c.a);
 }
+// v2.1.0: v1互換。v1.61 の halation_pure_px の本体をそのまま写した（文は 1 つも変えていない。verify_halation_v2.py が比べる）
+float4 halation_pure_px_v1(float4 c) {
+    if (c.a <= 0.001) return float4(0,0,0,0);
+    float3 rgb = c.rgb / c.a;
+    float lum = luminance(rgb);
+    if (lum < threshold) return float4(0,0,0,0);
+    float3 halo = (rgb - threshold) / max(1.0 - threshold, 0.001);
+    [branch] if (color_space > 6.5) {
+        // v1.40: Oklch。しきい値より暗いチャンネルは負になるので 0 に寄せてから（HSV では彩度が 1 に張り付く所）
+        float3 lch = cs_to_space(max(halo, 0.0), 7.0);
+        lch.x = frac(lch.x + hue_shift + 1.0);
+        lch.y = max(lch.y * saturation, 0.0);
+        halo = cs_from_space(lch, 7.0) * float3(tint_r, tint_g, tint_b);
+    } else {
+        float3 hsv = rgb2hsv(halo);
+        hsv.x = frac(hsv.x + hue_shift);
+        hsv.y = saturate(hsv.y * saturation);
+        halo = hsv2rgb(hsv) * float3(tint_r, tint_g, tint_b);
+    }
+    return float4(halo * intensity * c.a, c.a);
+}
 // v1.50: 出力の 1 画素は入力の [floor(pos) x cb_step, + cb_step) を覆い、覆う割合で重みを付けて平均する
 // （縮小しないとき cb_step = 1・cb_taps = 1 で、v1.40 と同じく 1 画素をそのまま読む）。
 // 読む回数 cb_taps x cb_taps は画素によらず同じ。入力の外の画素は重みが 0 になる（端で読む位置だけ詰める）
@@ -948,7 +1050,14 @@ float4 ps_halation_pure(float4 pos : SV_Position) : SV_Target {
             int px = p0.x + kx;
             float wx = saturate(min(b.x, float(px) + 1.0) - max(a.x, float(px)));
             int2 q = clamp(int2(px, py), int2(0, 0), smax);
-            acc += halation_pure_px(src.Load(int3(q, 0))) * (wx * wy);
+            float4 c = src.Load(int3(q, 0));
+            float4 hp = float4(0, 0, 0, 0);
+            [branch] if (legacy > 0.5) {
+                hp = halation_pure_px_v1(c);
+            } else {
+                hp = halation_pure_px(c);
+            }
+            acc += hp * (wx * wy);
         }
     }
     return acc / (cb_step.x * cb_step.y);
@@ -1077,6 +1186,57 @@ float4 ps_halation_blend(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Ta
     return float4(inner.rgb + glow * rest, inner.a + ha * rest);
 }
 ]]
+-- v2.1.0: v1互換の合成。v1.61 の ps_halation_blend をそのまま写した（名前だけ変えた。verify_halation_v2.py が比べる）
+--[[pixelshader@ps_halation_blend_v1:
+Texture2D src : register(t0);
+Texture2D core_tex : register(t1);
+Texture2D blur_a_tex : register(t2);
+Texture2D blur_b_tex : register(t3);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float blend_mode;
+    float spill;
+    float2 core_scale;    // v1.50: 各バッファは画像と同じ中心で、元の画像の uv を 0.5 + (uv - 0.5) x scale で読む
+    float2 blur_a_scale;
+    float2 blur_b_scale;
+};
+float4 ps_halation_blend_v1(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float4 base = src.Sample(smp, uv);
+    // v1.50: ハロー = 大ぼかし x 0.7 + 小ぼかし x 0.85 + コア（v1.40 は tempbuffer へ加算で描いてから読んでいた。同じ和）。
+    // 小ぼかし・大ぼかしは縮小した画像なので、ここでバイリニアで戻す
+    float2 d = uv - 0.5;
+    float4 halo = blur_b_tex.Sample(smp, 0.5 + d * blur_b_scale) * 0.7;
+    halo += blur_a_tex.Sample(smp, 0.5 + d * blur_a_scale) * 0.85;
+    halo += core_tex.Sample(smp, 0.5 + d * core_scale);
+    float3 halorgb = halo.rgb;
+    if (halo.a > 0.001) halorgb = halo.rgb / halo.a;
+    // 形の内側（v1.30 と同じ式）。透明な画素は元の画素のまま
+    float4 inner = base;
+    if (base.a > 0.001) {
+        float3 bgrgb = base.rgb / base.a;
+        float3 out_rgb = bgrgb;
+        if (blend_mode < 0.5) {
+            out_rgb = saturate(bgrgb + halorgb);
+        } else if (blend_mode < 1.5) {
+            float3 overlay = halorgb * 0.5 + 0.5;
+            out_rgb.r = bgrgb.r < 0.5 ? 2.0 * bgrgb.r * overlay.r : 1.0 - 2.0 * (1.0 - bgrgb.r) * (1.0 - overlay.r);
+            out_rgb.g = bgrgb.g < 0.5 ? 2.0 * bgrgb.g * overlay.g : 1.0 - 2.0 * (1.0 - bgrgb.g) * (1.0 - overlay.g);
+            out_rgb.b = bgrgb.b < 0.5 ? 2.0 * bgrgb.b * overlay.b : 1.0 - 2.0 * (1.0 - bgrgb.b) * (1.0 - overlay.b);
+        } else {
+            float3 screened = saturate(1.0 - (1.0 - bgrgb) * (1.0 - halorgb));
+            out_rgb = screened;
+        }
+        inner = float4(saturate(out_rgb * base.a), base.a);
+    }
+    if (spill < 0.5) return inner;
+    // v1.31: 形の外（α の足りない分）へハローを光として出す。色はハローの色、α はハローの α。
+    // 加算もスクリーンも、下地が無ければ光の色そのものになる。乗算済みで rgb <= a を保つ
+    float glow_a = saturate(halo.a);
+    float3 glow = saturate(halorgb) * glow_a;
+    float rest = 1.0 - inner.a;
+    return float4(inner.rgb + glow * rest, inner.a + glow_a * rest);
+}
+]]
 
 local obj, math = obj, math
 local color = require("EffectUtils_ColorGrade")
@@ -1084,15 +1244,195 @@ local budget = require("EffectUtils_Budget")
 
 if intensity <= 0 then return end
 
+-- v2.1.0: 描き方 v1互換。v1.61 の本文の Lua（local preview 〜 合成）をそのまま写した。変えたのは 3 か所だけ:
+--   ps_halation_pure の定数（cbuffer の並びが v2 のため。knee 0・linear 0・legacy 1 と色合いを末尾に渡す）、
+--   合成のシェーダーの名前（ps_halation_blend_v1）、関数の中の return（関数を抜けて、外でも return する）。
+--   verify_halation_v2.py が v1.61 の本文と文ごとに比べ、同じモックで呼び出しの列が一致することを見る
+local function halation_v1()
+  local preview = (preview_mode == 1 or preview_mode == true) and obj.getoption("gui") == true
+  local HQ_BASIC, HQ_OPTICS = "小数ぼかし@Basic_S", "小数ぼかし@光学系ボケ_H"
+  local hq_name = nil
+  if blur_engine == 1 or blur_engine == 2 then
+    if type(HexH_halation_hq_names) ~= "table" then HexH_halation_hq_names = {} end
+    local cand = (blur_engine == 1) and { HQ_BASIC, HQ_OPTICS } or { HQ_OPTICS }
+    for _, nm in ipairs(cand) do
+      if HexH_halation_hq_names[nm] or pcall(obj.effect, nm, "範囲", 0, "分布", 2, "サイズ固定", 1) then
+        HexH_halation_hq_names[nm] = true
+        hq_name = nm
+        break
+      end
+    end
+  end
+  local use_hq_blur = hq_name ~= nil
+  local function apply_blur(range)
+    if hq_name == HQ_OPTICS then
+      obj.effect(HQ_OPTICS, "範囲", range, "分布", 2, "サイズ固定", 1, "プレビューモード", preview and 1 or 0)
+    elseif hq_name == HQ_BASIC then
+      obj.effect(HQ_BASIC, "範囲", range, "分布", 2, "サイズ固定", 1)
+    else
+      obj.effect("ぼかし", "範囲", range)
+    end
+  end
+
+  local th = threshold / 100
+  local tr, tg, tb = color.color_from_hex(tint)
+
+  local CACHE_BUDGET = 15000000
+  local PAD_MARGIN = 2
+  local is_filter = obj.getinfo("filter")
+  is_filter = (is_filter == true or is_filter == 1)
+  local function plan_pad(want_x, want_y, w, h, cost)
+    if is_filter then return 0, 0 end
+    local max_w, max_h = obj.getinfo("image_max")
+    local cap_x = math.max(0, math.floor(((max_w or w) - w) / 2))
+    local cap_y = math.max(0, math.floor(((max_h or h) - h) / 2))
+    local px, py = math.min(want_x, cap_x), math.min(want_y, cap_y)
+    if not cost then return px, py end
+    for k = 64, 0, -1 do
+      local sx, sy = math.floor(px * k / 64), math.floor(py * k / 64)
+      if cost(sx, sy) <= CACHE_BUDGET then return sx, sy end
+    end
+    return 0, 0
+  end
+
+  local spill = (not is_filter and blend_mode ~= 1) and 1 or 0
+  local sp = math.max(spread, 1)
+
+  local r_core = sp * 0.12
+  local r_a, n_a = sp * 0.25, 2
+  local r_b, n_b = sp * 0.4, 3
+  if use_hq_blur then
+    r_a, n_a = sp * 0.5, 1
+    r_b, n_b = sp * 1.2, 1
+  end
+
+  local SCALE_MAX = preview and 4 or 2
+  local function ratio_for(r, min_r)
+    if (use_hq_blur and not preview) or r <= min_r then return 1 end
+    local k = r / math.max(min_r, math.ceil(r / SCALE_MAX))
+    if k < 1.25 then return 1 end
+    return k
+  end
+  local K_a, K_b = ratio_for(r_a, preview and 2 or 4), ratio_for(r_b, preview and 4 or 8)
+
+  local function grow(r)
+    if use_hq_blur then return 0 end
+    return math.floor(r + 0.5)
+  end
+
+  local function plan(w, h, k0)
+    local cw, ch = math.max(1, math.ceil(w / k0)), math.max(1, math.ceil(h / k0))
+    local g0 = grow(r_core * cw / w)
+    local Cw, Ch = cw + 2 * g0, ch + 2 * g0
+    local kc = w / cw
+    local function small(K, r, n)
+      local step = K / kc
+      local sw, sh = Cw, Ch
+      if step > 1 then
+        sw, sh = math.max(1, math.ceil(Cw / step)), math.max(1, math.ceil(Ch / step))
+      end
+      local g = n * grow(r / (kc * Cw / sw))
+      return (sw + 2 * g) * (sh + 2 * g)
+    end
+    return w * h + Cw * Ch + small(K_a, r_a, n_a) + small(K_b, r_b, n_b), cw, ch
+  end
+
+  local CORE_SCALE_MAX = 4
+  local function plan_core(w, h)
+    local k0 = 1
+    while true do
+      local total, cw, ch = plan(w, h, k0)
+      if total <= budget.BUDGET then return k0, cw, ch end
+      if k0 >= CORE_SCALE_MAX then return nil end
+      k0 = math.min(k0 * 1.05, CORE_SCALE_MAX)
+    end
+  end
+
+  local W0, H0 = obj.w, obj.h
+  if not plan_core(W0, H0) then
+    budget.refuse("ハレーション@Filters_H", W0, H0)
+    return
+  end
+
+  if spill == 1 then
+    local reach = math.ceil(sp * 1.32) + PAD_MARGIN
+    local function cost(px, py)
+      return (plan(W0 + 2 * px, H0 + 2 * py, 1)) + (CACHE_BUDGET - budget.BUDGET)
+    end
+    local pad_x, pad_y = plan_pad(reach, reach, W0, H0, cost)
+    if pad_x > 0 or pad_y > 0 then
+      obj.effect("領域拡張", "上", pad_y, "下", pad_y, "左", pad_x, "右", pad_x, "塗りつぶし", 0)
+    end
+  end
+
+  local ow, oh = obj.w, obj.h
+  local k0, cw, ch = plan_core(ow, oh)
+  if not k0 then
+    budget.refuse("ハレーション@Filters_H", ow, oh)
+    return
+  end
+
+  local function taps_for(sx, sy)
+    if sx == 1 and sy == 1 then return 1 end
+    return math.ceil(math.max(sx, sy)) + 1
+  end
+
+  obj.copybuffer("cache:halation/src", "object")
+  local sx0, sy0 = ow / cw, oh / ch
+  if cw ~= ow or ch ~= oh then
+    obj.clearbuffer("object", cw, ch)
+  end
+  -- v2.1.0: 定数は v2 の cbuffer の並び（cb_step, cb_src, threshold, knee, intensity, hue_shift, saturation, color_space,
+  --   linear_on, cb_taps, legacy, tint_r, tint_g, tint_b）。値は v1.61 と同じ
+  obj.pixelshader("ps_halation_pure", "object", "cache:halation/src", {
+    sx0, sy0, ow, oh, th, 0, intensity / 100, hue_shift / 360, saturation / 100, color_space,
+    0, taps_for(sx0, sy0), 1, tr, tg, tb,
+  })
+  if not preview then apply_blur(r_core / sx0) end
+  local Cw, Ch = obj.w, obj.h
+  obj.copybuffer("cache:halation/core", "object")
+
+  local function blurred(K, r, n, name)
+    local kx, ky = sx0, sy0
+    local step = K / sx0
+    if step > 1 then
+      local sw, sh = math.max(1, math.ceil(Cw / step)), math.max(1, math.ceil(Ch / step))
+      local stx, sty = Cw / sw, Ch / sh
+      obj.clearbuffer("object", sw, sh)
+      obj.pixelshader("ps_halation_down", "object", "cache:halation/core", { stx, sty, Cw, Ch, taps_for(stx, sty) })
+      kx, ky = sx0 * stx, sy0 * sty
+    else
+      obj.copybuffer("object", "cache:halation/core")
+    end
+    for _ = 1, n do
+      apply_blur(r / kx)
+    end
+    obj.copybuffer(name, "object")
+    return ow / (obj.w * kx), oh / (obj.h * ky)
+  end
+  local asx, asy = blurred(K_a, r_a, n_a, "cache:halation/blur_a")
+  local bsx, bsy = blurred(K_b, r_b, n_b, "cache:halation/blur_b")
+
+  obj.copybuffer("object", "cache:halation/src")
+  obj.pixelshader("ps_halation_blend_v1", "object",
+    { "cache:halation/src", "cache:halation/core", "cache:halation/blur_a", "cache:halation/blur_b" },
+    { blend_mode, spill, ow / (Cw * sx0), oh / (Ch * sy0), asx, asy, bsx, bsy }, "copy", "clamp")
+end
+
+if render_ver == 1 then
+  halation_v1()
+  return
+end
+
 -- Basic_S(小数ぼかし)の利用可否を最初に1回だけ判定する（未導入/エラー時は標準の「ぼかし」に自動フォールバック）
 -- ※「サイズ固定」を明示的にONにしないとぼかし範囲分バッファが拡張され、
 --   このフィルタ内で使っているcache退避＋再合成のサイズ前提が崩れてしまうため必須。
 -- v1.51: 使えると分かったら Lua の状態に覚えて、次からは確かめの obj.effect を呼ばない（個別オブジェクトの文字ごとに
 --   毎フレーム 1 回ずつ余分に効果を呼んでいた。使えなかったときは覚えず、毎回確かめる）
 local preview = (preview_mode == 1 or preview_mode == true) and obj.getoption("gui") == true
--- v1.61: 高品質は 小数ぼかし@Basic_S と 小数ぼかし@光学系ボケ（HQ_OPTICS）。Basic_S を選んだときは Basic_S → 光学系ボケ → 標準の順に試し、
+-- v1.61: 高品質は 小数ぼかし@Basic_S と 小数ぼかし@光学系ボケ_H（HQ_OPTICS）。Basic_S を選んだときは Basic_S → 光学系ボケ → 標準の順に試し、
 --   光学系ボケを選んだときは 光学系ボケ → 標準。使えると分かった効果は、効果の名前ごとに Lua の状態へ覚える
-local HQ_BASIC, HQ_OPTICS = "小数ぼかし@Basic_S", "小数ぼかし@光学系ボケ"
+local HQ_BASIC, HQ_OPTICS = "小数ぼかし@Basic_S", "小数ぼかし@光学系ボケ_H"
 local hq_name = nil
 if blur_engine == 1 or blur_engine == 2 then
   if type(HexH_halation_hq_names) ~= "table" then HexH_halation_hq_names = {} end
@@ -1221,6 +1561,7 @@ local function run_levels(w, h, k0, dry)
     obj.clearbuffer("object", cw, ch)
     obj.pixelshader("ps_halation_pure", "object", "cache:halation/src", {
       sx, sy, w, h, th, kn, intensity / 100, hue_shift / 360, saturation / 100, color_space, lin_on, taps_for(sx, sy),
+      0, 0, 0, 0,
     })
   end
   local cur_w, cur_h, kx, ky = cw, ch, sx, sy
@@ -1248,16 +1589,17 @@ local function run_levels(w, h, k0, dry)
       cur_w, cur_h = obj.w, obj.h
     end
     lv[i] = { name = "cache:halation/l" .. (i - 1), w = cur_w, h = cur_h, kx = kx, ky = ky }
-    if i < NLV then
-      total = total + cur_w * cur_h
-      if not dry then obj.copybuffer(lv[i].name, "object") end
-    end
+    total = total + cur_w * cur_h
+    if not dry then obj.copybuffer(lv[i].name, "object") end
   end
   -- [3] 小さい段から 1 つ上の段へ足す（upsample-add）。出力は細かい段の解像度で、範囲は粗い段を覆う大きさ
+  -- v2.1.0: 足し合わせを別の cache（v2.0.0 の cache:halation/acc）に置かず、使い終えた細かい段の名前へ書き戻す。
+  --   読み終えた粗い側（前の足し合わせ）はその場で 1x1 に縮めて枠を空ける。cache は元の画像と段 0〜4 の 6 枚から
+  --   減っていき、同時に持つ大きさの最大は「元の画像 + 段 0〜4」（v2.0.0 は「元の画像 + 段 0〜3 + 足し合わせ」で、
+  --   足し合わせは段 1 ほどの大きさ）。描く絵は同じ（読む中身と式は v2.0.0 と同じ）
+  local peak = total
   local top = lv[NLV]
-  local acc = { w = top.w, h = top.h, kx = top.kx, ky = top.ky }
-  local acc_max = top.w * top.h
-  if not dry then obj.copybuffer("cache:halation/acc", "object") end
+  local acc = { name = top.name, w = top.w, h = top.h, kx = top.kx, ky = top.ky }
   local cmul = LV_MUL[NLV]
   for i = NLV - 1, 1, -1 do
     local f = lv[i]
@@ -1267,19 +1609,26 @@ local function run_levels(w, h, k0, dry)
     if not dry then
       local m = LV_MUL[i]
       obj.clearbuffer("object", uw, uh)
-      obj.pixelshader("ps_halation_up", "object", { f.name, "cache:halation/acc" }, {
+      obj.pixelshader("ps_halation_up", "object", { f.name, acc.name }, {
         m[1], m[2], m[3], m[4], cmul[1], cmul[2], cmul[3], cmul[4],
         uw / f.w, uh / f.h, uw * f.kx / (acc.w * acc.kx), uh * f.ky / (acc.h * acc.ky),
       }, "copy", "clamp")
+      obj.clearbuffer(acc.name, 1, 1)
     end
-    acc = { w = uw, h = uh, kx = f.kx, ky = f.ky }
-    cmul = { 1, 1, 1, 1 }
+    total = total - acc.w * acc.h + 1
     if i > 1 then
-      acc_max = math.max(acc_max, uw * uh)
-      if not dry then obj.copybuffer("cache:halation/acc", "object") end
+      -- 足し合わせを使い終えた段 f の名前へ書き戻す（f の中身はもう読まない）
+      if not dry then obj.copybuffer(f.name, "object") end
+      total = total - f.w * f.h + uw * uh
+      peak = math.max(peak, total)
+    else
+      if not dry then obj.clearbuffer(f.name, 1, 1) end
+      total = total - f.w * f.h + 1
     end
+    acc = { name = f.name, w = uw, h = uh, kx = f.kx, ky = f.ky }
+    cmul = { 1, 1, 1, 1 }
   end
-  return total + acc_max, acc
+  return peak, acc
 end
 
 local function plan(w, h, k0)
@@ -1332,7 +1681,7 @@ obj.pixelshader("ps_halation_blend", "cache:halation/src", { "cache:halation/src
 obj.copybuffer("object", "cache:halation/src")
 
 @ライトリーク
---information:ライトリーク@Filters_H v2.10 by HexBrowns
+--information:ライトリーク@Filters_H v2.10.1 by HexBrowns
 --label:HexScript
 --filter
 --track@intensity:強度,0,200,80,0.1
@@ -1342,7 +1691,7 @@ obj.copybuffer("object", "cache:halation/src")
 --track@hue_spread:虹色幅,0,100,55,0.1
 --track@core_glow:コアの眩しさ,0,100,65,0.1
 --select@color_space:色空間=3,HSV=3,Oklch=7
---color@tint:色合い,0xFF8866
+--color@tint:色合い,0xffffff
 --select@blend_mode:合成=0,加算=0,オーバーレイ=1,スクリーン=2
 --value@seed:シード,0
 -- v2.10: 色空間（HSV / Oklch）を足した。HSV は v2.01 と同じ式。Oklch では、色合いを V=1 にした色（HSV と同じ出発点）の
@@ -1879,16 +2228,20 @@ obj.pixelshader("ps_lightleak", "object", {"object", "random"}, {
 }, "copy", "loop")
 
 @ビネット
---information:ビネット@Filters_H v1.10 by HexBrowns
+--information:ビネット@Filters_H v1.11.1 by HexBrowns
 --label:HexScript
 --filter
 --track@intensity:強度,0,100,50,0.1
+--track@inner_radius:開始半径,0,100,20,0.1
 --track@falloff:減衰,0,100,60,0.1
 --track@roundness:丸み,0,100,50,0.1
 --track@center_x:中心X,-100,100,0,0.1
 --track@center_y:中心Y,-100,100,0,0.1
 --select@blend_mode:合成=0,乗算=0,オーバーレイ=1
---color@tint:色合い,0x000000
+--color@tint:色合い,nil
+-- 色合いの未指定は黒（0x000000）
+-- v1.11.0: 減衰の始まる半径を「開始半径」で選べるようにした（初期値 20 は v1.10 の固定値 0.2 と同じ）。
+-- 暗部の縞を抑えるため、変化のある所だけに ±0.5 階調のディザを足した（既定で効く。v1.10 とは各画素が ±1 階調まで変わる）。
 --[[pixelshader@ps_vignette:
 Texture2D src : register(t0);
 SamplerState smp : register(s0);
@@ -1900,6 +2253,7 @@ cbuffer constant0 : register(b0) {
     float2 center;
     float2 img_size;
     float3 tint;
+    float inner;
 };
 float4 ps_vignette(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float4 c = src.Sample(smp, uv);
@@ -1909,7 +2263,8 @@ float4 ps_vignette(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
     p.x *= lerp(1.0, aspect, roundness);
     float dist = length(p);
     // falloff=0 だと smoothstep(a, a, x) に縮退するので下限を設ける
-    float v = 1.0 - smoothstep(0.2, 0.2 + max(falloff, 0.001), dist);
+    // v1.11.0: 減衰の始まる半径を項目にした（開始半径 20 = 0.2 で v1.10 と同じ絵）
+    float v = 1.0 - smoothstep(inner, inner + max(falloff, 0.001), dist);
     // intensity はここで一度だけ適用する。合成側で再度掛けない
     v = lerp(1.0, v, intensity);
     float3 rgb = c.rgb / c.a;
@@ -1921,6 +2276,16 @@ float4 ps_vignette(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target 
         shaded.g = rgb.g < 0.5 ? 2.0 * rgb.g * vig_col.g : 1.0 - 2.0 * (1.0 - rgb.g) * (1.0 - vig_col.g);
         shaded.b = rgb.b < 0.5 ? 2.0 * rgb.b * vig_col.b : 1.0 - 2.0 * (1.0 - rgb.b) * (1.0 - vig_col.b);
     }
+    // v1.11.0: 暗部のなだらかな変化が 8bit で縞にならないよう、変化のある所だけ ±0.5 階調のディザを足す
+    // （画素位置の整数ハッシュ。変化の無い中心部は元の画素のまま）
+    if (v < 0.9999) {
+        uint2 ip = uint2(pos.xy);
+        uint hh = ip.x * 1973u + ip.y * 9277u + 26699u;
+        hh = (hh ^ (hh >> 13)) * 1274126177u;
+        hh = hh ^ (hh >> 16);
+        float dz = (float(hh & 65535u) / 65535.0 - 0.5) / 255.0;
+        shaded = shaded + float3(dz, dz, dz);
+    }
     return float4(saturate(shaded * c.a), c.a);
 }
 ]]
@@ -1930,32 +2295,36 @@ local color = require("EffectUtils_ColorGrade")
 
 if intensity <= 0 then return end
 
-local tr, tg, tb = color.color_from_hex(tint)
+local tr, tg, tb = color.color_from_hex(tint or 0x000000)  -- 色合いの未指定は黒
 local cx = obj.w * 0.5 + center_x
 local cy = obj.h * 0.5 + center_y
 
 obj.pixelshader("ps_vignette", "object", "object", {
   intensity / 100, falloff / 100, roundness / 100, blend_mode,
-  cx, cy, obj.w, obj.h, tr, tg, tb,
+  cx, cy, obj.w, obj.h, tr, tg, tb, inner_radius / 100,
 })
 
 @アナモルフィックフレア
---information:アナモルフィックフレア@Filters_H v1.11.0 by HexBrowns
+--information:アナモルフィックフレア@Filters_H v1.13.1 by HexBrowns
 --label:HexScript
 --filter
 --group:基本
 --track@threshold:しきい値,0,255,100,1
 --track@intensity:強度,0,200,100,0.1
 --group:フレア
+--select@streak_count:筋の本数=1,1本=1,2本(十字)=2,3本(星)=3
 --track@direction:方向,0,360,0,1
 --track@width:拡散幅,1,100,30,0.1
 --track@spread:拡散距離,0.1,10,2,0.1
 --group:品質
 --value@sample_count:サンプル数,16
 --select@pass_count:パス数=2,1=1,2=2,3=3
+--hide@pass_count
 --check@quality_mode:高品質モード,false
+--hide@quality_mode
+--check@preview_mode:プレビューモード,1
 --group:色
---color@tint:色合い,0xFF8866
+--color@tint:色合い,0xffffff
 --track@hue_shift:色相シフト,-180,180,0,1
 --track@saturation:彩度,0,200,120,0.1
 --select@color_space:色空間=3,HSV=3,Oklch=7
@@ -1977,34 +2346,34 @@ obj.pixelshader("ps_vignette", "object", "object", {
 -- v1.10: 色空間（HSV / Oklch）を足した。HSV は v1.02 と同じ式。Oklch では筋の明るさ（Oklab の L）を保ったまま
 -- 色相シフトで回し、彩度で C を倍にする（sRGB に無い色は C を下げて収める）。
 -- 検証器: AI/scripts/Filters_H/verify_colorspace_ext.py / 仕様: AI/specifications/20261013_色空間拡張_spec.md
+-- v1.12.0: 筋の長さとシードを直した（通常のオブジェクトでもフィルタオブジェクトでも絵が変わる）。
+--   v1.11.0 までの筋は 拡散幅/100 × 拡散距離 px（既定で 0.6 px、最大 10 px）で、シードは絵に効いていなかった。
+--   筋の長さは 拡散幅 × 拡散距離 × 4 px（既定 240 px。この距離で明るさが約 2%）。明るい所を取り出し、
+--   向きごとに間隔を広げながら何段かのばして足し込む。シードは筋の線ごとの長さのゆらぎ（±10%）。
+--   サンプル数は 1 段で読む数（半分を片側の上限にする。4〜16）。プレビューモードは編集画面だけ筋を縦横 1/2 で計算する。
+-- 検証器: AI/scripts/Filters_H/verify_flare.py / issue: AI/scripts/Filters_H/issues/20261203_flare_streak_length_and_seed.md
+-- v1.13.0: 筋の本数を選べるようにし（1 本・2 本(十字)・3 本(星)。新しく置くと横 1 本）、次を直した（絵が変わる）。
+--   1. 斜めの向きで 1 px の光の筋が点線になった。1 段目を、筋に沿って ±0.5 px・筋と直角に 1 px の範囲を読む重みにした
+--   2. 高品質モードとパス数で本数が変わっていた。本数は「筋の本数」だけで決める（高品質モード・パス数は使わない）
+--   3. プレビューモードで 1 px の光の筋が 2 px・総量が約 2 倍になった。向きが横か縦の 1 本のときは筋の向きの軸だけを縮め
+--      （その軸に沿って最大を取る。太さと総量は保つ）、それ以外は縦横とも縮めて平均を取る。1 段で読む数の上限も半分にする
+--   4. アニメーションで筋の長さが毎フレーム無関係に揺れた。0.5 秒ごとの 2 つの揺らぎの間をなめらかにつなぐ
+--   5. 筋の無い向きにも領域を広げていた。使う向きの分だけ広げる
+--   6. 長い筋で、出力でも筋を縮めて計算していた。作業用を 4 枚から 3 枚にし、それでも枠に収まらないときは
+--      横か縦の 1 本なら筋の向きの軸だけを縮める（筋の太さは保つ）
+-- 検証器: AI/scripts/Filters_H/verify_flare.py / issue: AI/scripts/Filters_H/issues/20261203_flare_v113_streaks.md
 --[[pixelshader@ps_anamorphic:
 Texture2D src : register(t0);
 Texture2D flare_tex : register(t1);
-Texture2D noise_tex : register(t2);
 SamplerState smp : register(s0);
 cbuffer constant0 : register(b0) {
-    float threshold;
     float intensity;
     float hue_shift;
     float saturation;
     float tint_r;
     float tint_g;
     float tint_b;
-    float sample_count;
-    float dir_mx;
-    float dir_my;
-    float dir_s1x;
-    float dir_s1y;
-    float dir_s2x;
-    float dir_s2y;
-    float width_factor;
-    float spread_factor;
     float blend_mode;
-    float pass_mode;
-    float noise_amount;
-    float noise_offset;
-    float2 img_size;
-    float2 pad;
     float spill;
     float color_space;
 };
@@ -2455,36 +2824,6 @@ float3 hsv2rgb(float3 c) {
     float3 p = abs(frac(c.xxx + K.xyz) * 6.0 - K.www);
     return c.z * lerp(K.xxx, saturate(p - K.xxx), c.y);
 }
-// cov には「筋の上で明るい画素が占める重みの割合」（0〜1、重みの総和は n）を足し込む（v1.01。形の外の α に使う）
-float3 streak_along(float2 uv, float2 dir, float th, int n, float wf, float sp, inout float cov) {
-    float3 acc = float3(0.0, 0.0, 0.0);
-    float wsum = 0.0;
-    float2 step_px = dir * wf;
-    float2 pixel_uv = uv * img_size;
-    for (int i = -32; i <= 32; ++i) {
-        if (i < -n || i > n) continue;
-        float t = (float(i) / max((float)n, 1.0)) * sp;
-        float2 spx = pixel_uv + step_px * t;
-        int2 ipx = int2(spx);
-        if (ipx.x < 0 || ipx.x >= (int)img_size.x || ipx.y < 0 || ipx.y >= (int)img_size.y) continue;
-        float4 s = src.Load(int3(ipx, 0));
-        if (s.a <= 0.001) continue;
-        float3 rgb = s.rgb / s.a;
-        float lum = luminance(rgb);
-        if (lum < th) continue;
-        float w = 1.0 - abs((float)i) / max((float)n, 1.0);
-        float excess = (lum - th) / max(1.0 - th, 0.001);
-        acc += rgb * excess * w;
-        wsum += w;
-    }
-    if (wsum > 0.001) {
-        acc /= wsum;
-    } else {
-        acc = float3(0.0, 0.0, 0.0);
-    }
-    cov += wsum / max((float)n, 1.0);
-    return acc;
-}
 float3 apply_tint(float3 streak) {
     [branch] if (color_space > 6.5) {
         // v1.10: Oklch。L を保って色相を回し、C を倍にする
@@ -2503,88 +2842,161 @@ float3 apply_tint(float3 streak) {
     streak.b *= tint_b;
     return streak;
 }
+// 合成: flare_tex は向きごとの筋を足し込んだバッファ（縮小していることがある）
 float4 ps_anamorphic(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-    if (pass_mode > 3.5) {
-        float4 base = src.Sample(smp, uv);
-        float4 flare = flare_tex.Sample(smp, uv);
-        if (base.a <= 0.001 && spill < 0.5) return base;
-        float3 fgrgb = flare.rgb;
-        if (flare.a > 0.001) fgrgb = flare.rgb / flare.a;
-        float4 inner = base;
-        if (base.a > 0.001) {
-            float3 bgrgb = base.rgb / base.a;
-            float3 out_rgb = bgrgb;
-            if (blend_mode < 0.5) {
-                out_rgb = saturate(bgrgb + fgrgb * intensity);
-            } else {
-                float3 fscaled = saturate(fgrgb * intensity);
-                out_rgb = saturate(1.0 - (1.0 - bgrgb) * (1.0 - fscaled));
-            }
-            inner = float4(saturate(out_rgb * base.a), base.a);
-        }
-        if (spill < 0.5) return inner;
-        // v1.01: 形の外（α の足りない分）へ筋を光として出す。α はフレアのバッファの α
-        //（形の外では 筋の重なり × 明るさ を各パスで足したもの）。乗算済みで rgb <= a を保つ
-        float glow_a = saturate(flare.a);
-        float3 glow = saturate(fgrgb * intensity) * glow_a;
-        float rest = 1.0 - inner.a;
-        return float4(inner.rgb + glow * rest, inner.a + glow_a * rest);
-    }
-    float wf = width_factor;
-    if (noise_amount > 0.001) {
-        // 乱数の位置は元の画像の左上を原点に数える（v1.01。広げても元の画像の上の筋は同じ。pad 0 なら v1.00 と同じ）
-        float2 wrap = ceil(pad / 256.0) * 256.0;
-        int2 npos = int2(uint(pos.x - pad.x + wrap.x) % 256, uint(pos.y - pad.y + wrap.y) % 256);
-        float n = noise_tex.Load(int3(npos, 0)).r;
-        wf *= 1.0 + (n - 0.5) * noise_amount;
-    }
-    int n = (int)max(sample_count, 1.0);
-    float3 streak = float3(0.0, 0.0, 0.0);
-    float cov = 0.0;
-    if (pass_mode < 0.5) {
-        streak += streak_along(uv, float2(dir_mx, dir_my), threshold, n, wf, spread_factor, cov);
-        streak += streak_along(uv, float2(dir_s1x, dir_s1y), threshold, n, wf, spread_factor, cov);
-        streak += streak_along(uv, float2(dir_s2x, dir_s2y), threshold, n, wf, spread_factor, cov);
-    } else if (pass_mode < 1.5) {
-        streak = streak_along(uv, float2(dir_mx, dir_my), threshold, n, wf, spread_factor, cov);
-    } else if (pass_mode < 2.5) {
-        streak = streak_along(uv, float2(dir_s1x, dir_s1y), threshold, n, wf, spread_factor, cov);
-    } else {
-        streak = streak_along(uv, float2(dir_s2x, dir_s2y), threshold, n, wf, spread_factor, cov);
-    }
-    float lum_s = luminance(streak);
-    // v1.02: 筋が無い画素は、1 パス（合成まで行う）なら元の画素のまま、フレアだけを描くパス（1〜3）なら透明。
-    // v1.01 までは 1 パスでも透明を返していて、筋の届かない画素がすべて消えていた
-    if (lum_s < 0.0001) return (pass_mode < 0.5) ? src.Sample(smp, uv) : float4(0.0, 0.0, 0.0, 0.0);
-    streak = apply_tint(streak);
     float4 base = src.Sample(smp, uv);
-    float a = base.a;
-    // 1 パスは常に元の画素との合成を返す（v1.02。透明な画素は元の透明のまま。v1.01 までは α 0.001 のフレアを返していた）
-    if (pass_mode < 0.5) {
-        float3 fgrgb = streak * intensity;
-        float4 inner = base;
-        if (a > 0.001) {
-            float3 bgrgb = base.rgb / a;
-            float3 out_rgb = bgrgb;
-            if (blend_mode < 0.5) {
-                out_rgb = saturate(bgrgb + fgrgb);
-            } else {
-                float3 fscaled = saturate(fgrgb);
-                out_rgb = saturate(1.0 - (1.0 - bgrgb) * (1.0 - fscaled));
-            }
-            inner = float4(saturate(out_rgb * a), a);
+    float3 streak = flare_tex.Sample(smp, uv).rgb;
+    if (luminance(streak) < 0.0001) return base;
+    streak = apply_tint(streak);
+    float3 fg = max(streak * intensity, 0.0);
+    float4 inner = base;
+    if (base.a > 0.001) {
+        float3 bgrgb = base.rgb / base.a;
+        float3 out_rgb = bgrgb;
+        if (blend_mode < 0.5) {
+            out_rgb = saturate(bgrgb + fg);
+        } else {
+            out_rgb = saturate(1.0 - (1.0 - bgrgb) * (1.0 - saturate(fg)));
         }
-        if (spill < 0.5) return inner;
-        // v1.01: 形の外へ筋を光として出す。α は 筋の重なり × 明るさ（加算もスクリーンも下地が無ければ光の色そのもの）
-        float glow_a = saturate(cov * saturate(lum_s));
-        float3 glow = saturate(fgrgb) * glow_a;
-        float rest = 1.0 - inner.a;
-        return float4(inner.rgb + glow * rest, inner.a + glow_a * rest);
+        inner = float4(saturate(out_rgb * base.a), base.a);
     }
-    float flare_a = max(a, 0.001) * saturate(lum_s);
-    // v1.01: 形の外では 筋の重なり を α の元にする（形の内側は v1.00 と同じ）
-    if (spill > 0.5) flare_a = max(a, saturate(cov)) * saturate(lum_s);
-    return float4(saturate(streak * flare_a), flare_a);
+    if (spill < 0.5) return inner;
+    // 形の外（α の足りない分）は筋を光として出す。α は光の一番強い成分（乗算済みで rgb <= a）
+    float3 glow = saturate(fg);
+    float glow_a = max(glow.r, max(glow.g, glow.b));
+    float rest = 1.0 - inner.a;
+    return float4(inner.rgb + glow * rest, inner.a + glow_a * rest);
+}
+]]
+
+--[[pixelshader@ps_anamorphic_bright:
+Texture2D src : register(t0);
+cbuffer constant0 : register(b0) {
+    float threshold;
+    float step_x;
+    float step_y;
+    float full_w;
+    float full_h;
+};
+// 明るい所を取り出す。値は 乗算済みの色 ×（輝度がしきい値を超えた割合）。
+// v1.13.0: 縦横とも縮小するときは、1 画素が受け持つ元の画素の平均を取る（v1.12.0 は最大で、細い光が太く明るくなった）。
+// 片方の軸だけ縮めるときは下で最大を取る
+float4 ps_anamorphic_bright(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float2 cell = floor(pos.xy);
+    int x0 = (int)floor(cell.x * step_x + 0.001);
+    int y0 = (int)floor(cell.y * step_y + 0.001);
+    int x1 = (int)min(ceil((cell.x + 1.0) * step_x - 0.001), full_w);
+    int y1 = (int)min(ceil((cell.y + 1.0) * step_y - 0.001), full_h);
+    float3 sum = float3(0.0, 0.0, 0.0);
+    float cnt = 0.0;
+    [loop] for (int y = y0; y < y1; ++y) {
+        [loop] for (int x = x0; x < x1; ++x) {
+            float4 s = src.Load(int3(x, y, 0));
+            cnt = cnt + 1.0;
+            if (s.a <= 0.001) continue;
+            float lum = dot(s.rgb / s.a, float3(0.2126, 0.7152, 0.0722));
+            if (lum < threshold) continue;
+            float excess = (lum - threshold) / max(1.0 - threshold, 0.001);
+            sum = sum + s.rgb * excess;
+        }
+    }
+    float3 best = sum / max(cnt, 1.0);
+    // 縮めるのが片方の軸だけ（横か縦の 1 本）なら、その軸に沿って最大を取る。筋の太さの向きは元の画素なので太らず、
+    // 1 px の光の明るさと総量が保たれる（平均だと 1/2 になった）
+    [branch] if (step_x <= 1.0001 || step_y <= 1.0001) {
+        float3 top = float3(0.0, 0.0, 0.0);
+        [loop] for (int yy = y0; yy < y1; ++yy) {
+            [loop] for (int xx = x0; xx < x1; ++xx) {
+                float4 s2 = src.Load(int3(xx, yy, 0));
+                if (s2.a <= 0.001) continue;
+                float lum2 = dot(s2.rgb / s2.a, float3(0.2126, 0.7152, 0.0722));
+                if (lum2 < threshold) continue;
+                top = max(top, s2.rgb * ((lum2 - threshold) / max(1.0 - threshold, 0.001)));
+            }
+        }
+        best = top;
+    }
+    return float4(best, max(best.r, max(best.g, best.b)));
+}
+]]
+
+--[[pixelshader@ps_anamorphic_streak:
+Texture2D prev : register(t0);
+Texture2D noise_tex : register(t1);
+SamplerState smp : register(s0);
+cbuffer constant0 : register(b0) {
+    float dir_x;
+    float dir_y;
+    float size_x;
+    float size_y;
+    float spacing;
+    float taps;
+    float decay;
+    float jitter;
+    float org_x;
+    float org_y;
+    float shift_x;
+    float shift_y;
+    float qscale;
+    float shift2_x;
+    float shift2_y;
+    float tmix;
+    float fine;
+};
+// v1.13.0: 1 段目の読み方。点 c を通り筋に沿う線の上の光を、筋に沿って ±0.5 px・筋と直角に 1 px（三角の重み）の範囲で集める。
+// 重みの和と、範囲の中の最大の小さい方を取る（平らな所は元の値のまま、1 px の光は直角の距離だけで弱まる）。
+// 斜めの向きで、補間した点を飛び飛びに読むと 1 px の光が点線になった（v1.12.0）
+float4 fine_read(float2 c, float2 dir) {
+    float2 base = floor(c);
+    float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+    float4 top = float4(0.0, 0.0, 0.0, 0.0);
+    [unroll] for (int j = -1; j <= 1; ++j) {
+        [unroll] for (int i = -1; i <= 1; ++i) {
+            float2 e = base + float2((float)i + 0.5, (float)j + 0.5) - c;
+            float a = dot(e, dir);
+            float w = (a > -0.5 && a <= 0.5) ? max(0.0, 1.0 - abs(e.x * dir.y - e.y * dir.x)) : 0.0;
+            float4 s = prev.Load(int3((int)base.x + i, (int)base.y + j, 0));
+            acc = acc + s * w;
+            top = max(top, s * (w > 0.0 ? 1.0 : 0.0));
+        }
+    }
+    return min(acc, top);
+}
+float line_noise(uint qi, float qf, float sx, float sy) {
+    uint x0 = (qi + (uint)sx) % 256u;
+    uint x1 = (x0 + 1u) % 256u;
+    uint row = (uint)sy;
+    return lerp(noise_tex.Load(int3(x0, row, 0)).r, noise_tex.Load(int3(x1, row, 0)).r, qf);
+}
+// 向き 1 本ぶんの筋を 1 段のばす。前の段の値に、spacing 画素おきの点を両側 taps 個、距離で指数的に弱めて重ね、
+// 一番明るいものを取る。段ごとに間隔を広げて重ねると、間の抜けない長い筋になる
+float4 ps_anamorphic_streak(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float2 dir = float2(dir_x, dir_y);
+    float2 size = float2(size_x, size_y);
+    // 筋の線ごとの長さのゆらぎ（元の 2 画素幅の線ごと）。同じ線の上では同じ値なので、段を重ねても減り方がそろう。
+    // v1.13.0: 2 つの揺らぎ（shift と shift2）を tmix で混ぜる（アニメーションで時間方向になめらかに変わる）
+    float q = dot(pos.xy - float2(org_x, org_y), float2(-dir.y, dir.x)) * qscale * 0.5 + 32768.0;
+    float qi = floor(q);
+    float qf = q - qi;
+    float nv = lerp(line_noise((uint)qi, qf, shift_x, shift_y), line_noise((uint)qi, qf, shift2_x, shift2_y), tmix);
+    float k = decay / (1.0 + (nv - 0.5) * jitter);
+    float4 v = prev.SampleLevel(smp, uv, 0);
+    int n = (int)taps;
+    [loop] for (int i = 1; i <= n; ++i) {
+        float d = (float)i * spacing;
+        float4 p = float4(0.0, 0.0, 0.0, 0.0);
+        float4 m = float4(0.0, 0.0, 0.0, 0.0);
+        [branch] if (fine > 0.5) {
+            p = fine_read(pos.xy + dir * d, dir);
+            m = fine_read(pos.xy - dir * d, dir);
+        } else {
+            float2 off = dir * d / size;
+            p = prev.SampleLevel(smp, uv + off, 0);
+            m = prev.SampleLevel(smp, uv - off, 0);
+        }
+        v = max(v, max(p, m) * exp(-k * d));
+    }
+    return v;
 }
 ]]
 
@@ -2609,22 +3021,57 @@ saturation = math.max(0, math.min(200, saturation or 120))
 
 if intensity <= 0 then return end
 
-local is_quality = noise.as_bool(quality_mode, false)
 local is_anim = noise.as_bool(animated, true)
 local tr, tg, tb = color.color_from_hex(tint)
-local th = threshold / 255
-local inten = intensity / 100
-local sat = saturation / 100
-local wf = width / 100
-local sp = spread
-local sc = sample_count
-local n_off = noise.noise_offset(flare_seed, obj.frame, is_anim)
+-- v1.13.0: 長さの揺らぎは 0.5 秒ごとに決め、その間をなめらかにつなぐ（v1.12.0 は毎フレーム無関係に揺れた）。
+-- アニメーション OFF は v1.12.0 と同じ揺らぎ（フレーム 0 の値）
+local n_a, n_b, t_mix
+if is_anim then
+  local phase = (obj.frame or 0) / math.max((obj.framerate or 30) * 0.5, 1)
+  local k0 = math.floor(phase)
+  local f = phase - k0
+  n_a = noise.noise_offset(flare_seed, k0, true)
+  n_b = noise.noise_offset(flare_seed, k0 + 1, true)
+  t_mix = f * f * (3 - 2 * f)
+else
+  n_a = noise.noise_offset(flare_seed, obj.frame, false)
+  n_b, t_mix = n_a, 0
+end
+-- v1.13.0: 筋の本数は「筋の本数」だけで決める（1 本・2 本で十字・3 本で星。筋はどれも両側へ伸びる）。
+-- 3 本は v1.12.0 の 120° おきの 3 方向と同じ線になる。高品質モードとパス数は使わない
+local used = math.max(1, math.min(3, math.floor((tonumber(streak_count) or 1) + 0.5)))
 local rad = math.rad(direction or 0)
-local dm_x, dm_y = math.cos(rad), math.sin(rad)
-local r1 = rad + math.rad(120)
-local r2 = rad + math.rad(240)
-local d1_x, d1_y = math.cos(r1), math.sin(r1)
-local d2_x, d2_y = math.cos(r2), math.sin(r2)
+local dirs = {}
+for i = 0, used - 1 do
+  local r = rad + math.pi * i / used
+  local dx, dy = math.cos(r), math.sin(r)
+  if math.abs(dx) < 1e-9 then dx = 0 end
+  if math.abs(dy) < 1e-9 then dy = 0 end
+  dirs[i + 1] = { dx, dy }
+end
+
+-- v1.12.0: 筋の長さ（元の画素）。この距離で明るさが約 2% になる
+local LENGTH_PER_UNIT = 4
+local length = width * spread * LENGTH_PER_UNIT
+-- 1 段で片側に読む数の上限 + 1（サンプル数の半分）
+local base_max = math.max(4, math.min(16, math.floor(sample_count / 2)))
+-- 長さ len 画素の筋を、段ごとの { 間隔, 片側に読む数 } にする。段を重ねると 0〜reach の整数の距離がすべて出る
+local function stage_plan(len, cap)
+  local bm = cap or base_max
+  local n = math.max(1, math.ceil(len))
+  local count = 1
+  while bm ^ count < n + 1 do count = count + 1 end
+  local base = math.max(2, math.ceil((n + 1) ^ (1 / count) - 1e-9))
+  local list, step, reach = {}, 1, 0
+  for k = 1, count do
+    local m = base - 1
+    if k == count then m = math.max(0, math.min(m, math.ceil((n + 1) / step) - 1)) end
+    list[k] = { step, m }
+    reach = reach + step * m
+    step = step * base
+  end
+  return list, reach
+end
 
 -- v1.01: 筋が形の外へ伸びるぶん、筋の向きに領域を広げる（オブジェクトの外枠で筋が切れないように）
 -- 正本: @グリッチ の plan_pad（同じ複製。変更時は 6 つとも直す）
@@ -2647,14 +3094,9 @@ local function plan_pad(want_x, want_y, w, h, cost)
 end
 
 local spill = is_filter and 0 or 1
-local multi = is_quality and pass_count >= 2
 local pad_x, pad_y = 0, 0
 if spill == 1 then
-  -- 筋の最も遠いサンプルは 拡散幅/100 × 拡散距離 px（乱数で幅が最大 1.04 倍になる。noise_amount 0.08 の半分）。
-  -- 使う向き（高品質の複数パスはパス数ぶん、それ以外は 3 本とも）の成分の最大だけ、その軸の両側を広げる
-  local reach = wf * sp * 1.04
-  local dirs = { { dm_x, dm_y }, { d1_x, d1_y }, { d2_x, d2_y } }
-  local used = multi and pass_count or 3
+  local _, reach = stage_plan(length)
   local mx, my = 0, 0
   for i = 1, used do
     mx = math.max(mx, math.abs(dirs[i][1]))
@@ -2662,45 +3104,75 @@ if spill == 1 then
   end
   local want_x = (reach * mx >= 0.5) and (math.ceil(reach * mx) + PAD_MARGIN) or 0
   local want_y = (reach * my >= 0.5) and (math.ceil(reach * my) + PAD_MARGIN) or 0
-  -- 高品質の複数パスは cache 2 枚と tempbuffer 1 枚を広げた大きさで確保する
+  -- 広げた後の面積を 1500 万画素までにする（長い筋で object が大きくなりすぎないように）
   local W0, H0 = obj.w, obj.h
-  local cost = nil
-  if multi then
-    cost = function(px, py) return 3 * (W0 + 2 * px) * (H0 + 2 * py) end
-  end
-  pad_x, pad_y = plan_pad(want_x, want_y, W0, H0, cost)
+  pad_x, pad_y = plan_pad(want_x, want_y, W0, H0, function(px, py) return (W0 + 2 * px) * (H0 + 2 * py) end)
   if pad_x > 0 or pad_y > 0 then
     obj.effect("領域拡張", "上", pad_y, "下", pad_y, "左", pad_x, "右", pad_x, "塗りつぶし", 0)
   end
 end
 
-local function shader_params(pmode)
-  return {
-    th, inten, (hue_shift or 0) / 360, sat,
-    tr, tg, tb, sc,
-    dm_x, dm_y, d1_x, d1_y, d2_x, d2_y,
-    wf, sp, blend_mode, pmode, 0.08, n_off,
-    obj.w, obj.h, pad_x, pad_y, spill, color_space,
-  }
+-- 筋を計算する大きさ（sx: 横、sy: 縦の倍率）。
+-- v1.13.0: 横か縦の 1 本（axis）なら、縮めるのは筋の向きの軸だけ（筋の太さは元の画素のまま）。それ以外は縦横とも。
+-- プレビューモードは編集画面だけ 1/2（出力はいつも等倍）。作業用の 3 枚が cache の枠に収まらないときだけ、出力でも縮める
+local W, H = obj.w, obj.h
+local axis = nil
+if used == 1 then
+  if dirs[1][2] == 0 then axis = "x" elseif dirs[1][1] == 0 then axis = "y" end
+end
+local sx, sy = 1, 1
+local gui = obj.getoption("gui")
+local preview = noise.as_bool(preview_mode, true) and (gui == true or gui == 1)
+if preview then
+  if axis == "x" then sx = 0.5 elseif axis == "y" then sy = 0.5 else sx, sy = 0.5, 0.5 end
+end
+local fit = CACHE_BUDGET / (3 * (W * sx) * (H * sy))
+if fit < 1 then
+  if axis == "x" then sx = sx * fit
+  elseif axis == "y" then sy = sy * fit
+  else
+    local f = math.sqrt(fit)
+    sx, sy = sx * f, sy * f
+  end
+end
+local bw = math.max(1, math.floor(W * sx + 0.5))
+local bh = math.max(1, math.floor(H * sy + 0.5))
+sx, sy = bw / W, bh / H
+-- 筋に沿う向きの倍率と、筋と直角の向きの倍率
+local s_along, s_perp = sx, sx
+if axis == "x" then s_along, s_perp = sx, sy elseif axis == "y" then s_along, s_perp = sy, sx end
+local buf_length = length * s_along
+-- プレビューモードは 1 段で読む数の上限も半分にする（横 1 本では画素 1/2 × 読む数 約 1/2 で約 1/4）
+local plan = stage_plan(buf_length, preview and math.max(3, math.floor(base_max / 2)) or nil)
+
+-- v1.13.0: 作業用は 3 枚（明るい所は向きごとに WORK_A へ取り出し直す。v1.12.0 は 4 枚）
+local WORK_A, WORK_B, ACC = "cache:anamorphic/a", "cache:anamorphic/b", "cache:anamorphic/acc"
+obj.clearbuffer(WORK_A, bw, bh)
+obj.clearbuffer(ACC, bw, bh)
+if #plan >= 2 then obj.clearbuffer(WORK_B, bw, bh) end
+
+local shift = math.floor(n_a * 65536) % 65536
+local shift2 = math.floor(n_b * 65536) % 65536
+for d = 1, used do
+  obj.pixelshader("ps_anamorphic_bright", WORK_A, { "object" }, { (threshold or 100) / 255, W / bw, H / bh, W, H })
+  -- 斜めの向きは 1 段目を細かく読む（fine_read）。横・縦はどちらで読んでも同じなので軽い補間で読む
+  local slant = (dirs[d][1] ~= 0 and dirs[d][2] ~= 0) and 1 or 0
+  local from = WORK_A
+  for k, stage in ipairs(plan) do
+    local last = (k == #plan)
+    local to = last and ACC or ((k % 2 == 1) and WORK_B or WORK_A)
+    obj.pixelshader("ps_anamorphic_streak", to, { from, "random" }, {
+      dirs[d][1], dirs[d][2], bw, bh, stage[1], stage[2], 4 / buf_length, 0.2,
+      pad_x * sx, pad_y * sy, shift % 256, math.floor(shift / 256), 1 / s_perp,
+      shift2 % 256, math.floor(shift2 / 256), t_mix, (k == 1) and slant or 0,
+    }, last and "add" or "copy")
+    from = to
+  end
 end
 
-if multi then
-  obj.copybuffer("cache:anamorphic/src", "object")
-  obj.setoption("drawtarget", "tempbuffer", obj.w, obj.h)
-  obj.clearbuffer("tempbuffer")
-  -- v1.02: パスごとの筋を tempbuffer へ足し込む。pixelshader の書き込みの合成は第 5 引数の blend で決まり、
-  -- 既定は "copy"（lua.txt の「関数」の obj.pixelshader）。v1.01 までは obj.setoption("blend", "add") だけで、
-  -- パスごとに上書きされて最後のパスしか残らなかった
-  for p = 1, pass_count do
-    obj.pixelshader("ps_anamorphic", "tempbuffer", {"cache:anamorphic/src", "cache:anamorphic/src", "random"},
-      shader_params(p), "add")
-  end
-  obj.copybuffer("cache:anamorphic/flare", "tempbuffer")
-  obj.copybuffer("object", "cache:anamorphic/src")
-  obj.pixelshader("ps_anamorphic", "object", {"object", "cache:anamorphic/flare", "random"}, shader_params(4))
-else
-  obj.pixelshader("ps_anamorphic", "object", {"object", "object", "random"}, shader_params(0))
-end
+obj.pixelshader("ps_anamorphic", "object", { "object", ACC }, {
+  intensity / 100, (hue_shift or 0) / 360, saturation / 100, tr, tg, tb, blend_mode, spill, color_space,
+})
 
 @リキッドディストーション
 --information:リキッドディストーション@Filters_H v1.20 by HexBrowns
@@ -3053,14 +3525,14 @@ obj.pixelshader("ps_shimmer", "object", {"object"}, {
 }, "copy", "clamp")
 
 @フォグヘイズ
---information:フォグヘイズ@Filters_H v1.00 by HexBrowns
+--information:フォグヘイズ@Filters_H v1.00.1 by HexBrowns
 --label:HexScript
 --filter
 --track@density:密度,0,100,35,0.1
 --track@fog_start:開始深度,0,100,20,0.1
 --track@fog_end:終了深度,0,100,80,0.1
 --track@scatter:散乱,0,100,40,0.1
---color@fog_color:フォグ色,0xCCCCDD
+--color@fog_color:フォグ色,0xffffff
 --select@blend_mode:合成=0,加算=0,オーバーレイ=1,スクリーン=2
 --[[pixelshader@ps_fog:
 Texture2D src : register(t0);
@@ -3114,14 +3586,14 @@ obj.pixelshader("ps_fog", "object", "object", {
 })
 
 @フィルムバーン
---information:フィルムバーン@Filters_H v1.22.0 by HexBrowns
+--information:フィルムバーン@Filters_H v1.22.1 by HexBrowns
 --label:HexScript
 --filter
 --track@intensity:強度,0,100,50,0.1
 --track@edge:エッジ,0,100,70,0.1
 --track@spread:拡散,1,200,35,0.1
 --value@burn_seed:シード,0
---color@burn_color:焼色,0xFF6622
+--color@burn_color:焼色,0xffffff
 --select@edge_side:位置=0,右=0,左=1,上=2,下=3
 -- v1.20: edge_mask の x の 2 分岐が入れ替わっており、位置=右 で左端が焼けていた
 -- （上/下は正しかった）。選択肢のラベルは保存キーなので動かさず、式の側を直した。
@@ -6871,7 +7343,7 @@ if ovf_mode > 0 then
 end
 
 @ホログラム箔
---information:ホログラム箔@Filters_H v1.01.1 by HexBrowns
+--information:ホログラム箔@Filters_H v1.01.2 by HexBrowns
 --label:HexScript
 --filter
 --track@strength:強さ,0,100,100,0.1
@@ -6881,7 +7353,7 @@ end
 --track@manual_x:角度X,-180,180,0,0.1
 --track@manual_y:角度Y,-180,180,0,0.1
 --track@parallax:視差,0,200,50,0.1
---color@foil_color:箔色,0xe8f4ff
+--color@foil_color:箔色,0xffffff
 --track@rainbow:虹色,0,200,100,0.1
 --track@bump:凹凸,0,300,80,0.1
 --track@line_density:細線密度,10,500,120,0.1
@@ -7141,7 +7613,7 @@ obj.pixelshader("ps_hf_main", "object", {"object", res_atlas}, {
 }, "copy", "clamp")
 
 @多面体ガラス
---information:多面体ガラス@Filters_H v1.01.1 by HexBrowns
+--information:多面体ガラス@Filters_H v1.01.2 by HexBrowns
 --label:HexScript
 --filter
 --track@strength:強さ,0,100,100,0.1
@@ -7163,7 +7635,7 @@ obj.pixelshader("ps_hf_main", "object", {"object", res_atlas}, {
 --group:色ガラス,false
 --track@tint:色の濃さ,0,100,0,0.1
 --select@tint_mode:色の付け方=0,面ごとに散らす=0,単色=1
---color@glass_color:ガラスの色,0x60a0ff
+--color@glass_color:ガラスの色,0xffffff
 --group
 --hide@irregular:mode==1
 --hide@glass_color:tint_mode==0
@@ -7370,7 +7842,7 @@ obj.pixelshader("ps_fg_main", "object", {"object"}, {
 }, "copy", "clamp")
 
 @レンズの汚れ
---information:レンズの汚れ@Filters_H v1.02.1 by HexBrowns
+--information:レンズの汚れ@Filters_H v1.02.2 by HexBrowns
 --label:HexScript
 --filter
 --track@threshold:しきい値,0,100,60,0.1
@@ -7380,7 +7852,7 @@ obj.pixelshader("ps_fg_main", "object", {"object"}, {
 --track@dirt_size:汚れの大きさ,10,400,100,0.1
 --track@seed:シード,0,9999,0,1
 --select@color_mode:色=0,光の色=0,指定=1
---color@dirt_color:汚れの色,0xFFF0DC
+--color@dirt_color:汚れの色,0xffffff
 --hide@dirt_color:color_mode==0
 --select@blend_mode:合成=0,加算=0,スクリーン=1
 --check@show_dirt:汚れを表示,0
@@ -8697,7 +9169,7 @@ local obj, math = obj, math
 --   ずれ（フレーム）= マップの値（0〜1）x 最大変位時間。正なら過去、負なら未来（未来は 動画ファイル のときだけ）
 --   今の絵の履歴: このオブジェクトの今の絵を毎フレーム time_displace.mod2 に覚えさせ、今のフレーム − ずれ の絵を出す。
 --     頭から再生しないと過去の絵が無いので、足りない所は持っている中で一番近い絵（シークの直後なら今の絵）になる。
---     前へ戻る・大きさが変わると履歴を捨てて始め直す（色付き残像(画像履歴) と同じ）
+--     前へ戻る・大きさが変わると履歴を捨てて始め直す（色付き残像(画像履歴)_H と同じ）
 --   動画ファイル: 開始位置 + オブジェクトの時間 − ずれ / シーンのフレームレート の時刻の動画のフレームを obj.load("movie.frame") で読む。
 --     読んだフレームはモジュールの中に (ファイル, フレーム番号) で覚え、次のフレームでは足りない分だけ読む（再生中は 1 枚）
 --   マップ: 横・縦・円（組み込み）か、別のレイヤーの明るさ（obj.load("layer", n, true)。Rec.709 の明るさ x α）

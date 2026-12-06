@@ -1,0 +1,254 @@
+-- HexBrowns Non-Commercial License 1.0
+--
+-- Copyright (c) 2026 HexBrowns
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy of this
+-- software and associated documentation files (the "Software"), to use, copy, modify,
+-- merge, publish and distribute the Software, as long as the Software and modified
+-- versions of it are not commercialized.
+--
+-- Commercializing means selling the Software or a modified version of it, or bundling
+-- it with a paid product or service.
+--
+-- Using the Software to produce videos, images and other works is permitted, including
+-- works for which the user receives payment or revenue.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+-- INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+-- PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+-- HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-- OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+-- SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--information:ランダムスター_H v1.1.1 by HexBrowns
+--label:HexScript
+
+--track@strength:強さ,0,100,60,0.1
+--track@life:一生の進み(%),0,100,45,0.1
+--color@col_ctr:中心の色,nil
+-- 中心の色の未指定は暖かい白（0xfff4e0）
+--color@col_spike:棘の色,0xffffff
+
+--group:形,true
+--track@len_pct:棘の長さ(%),10,300,100,0.1
+--track@spike_wid:棘の太さ(%),2,40,12,0.1
+--track@dir_deg:棘の向き(度),-180,180,0,0.1
+--track@ctr_pct:中心の星の大きさ(%),10,300,100,0.1
+--group
+
+--group:明るさ,true
+--track@bright_s:棘の明るさ(%),0,300,100,0.1
+--track@bright_c:中心の明るさ(%),0,300,100,0.1
+--group
+
+--group:棘の不規則さ,false
+--track@spike_n:棘の本数,4,24,10,1
+--track@irregular:不規則さ(%),0,100,100,0.1
+--track@var_len:長さのばらつき(%),0,100,60,0.1
+--track@var_wid:太さのばらつき(%),0,100,40,0.1
+--track@var_dir:向きのばらつき(%),0,100,50,0.1
+--track@seed:シード,0,9999,0,1
+--group
+
+--group:細部,false
+--track@base_size:基準の大きさ(px),10,1000,240,0.1
+--track@warm_amt:消えかけの暖色(%),0,100,40,0.1
+--group
+
+--[[pixelshader@ps_rstar_h:
+// ランダムスター_H: 中心と棘だけを描く土台のオブジェクト。にじみは後ろに重ねる効果（オープングロー_H など）に任せる。
+// 棘は twinkle_sl の四芒星と同じ作りの凧形（頂点 (-W,0) (0,W) (L,0) とその鏡像）を N 本重ねた和集合。
+// N=4・ばらつき 0 のとき、隣の棘の辺の交点（凹みの角）は a = L*W/(L+W) で twinkle_sl と一致する。
+// 中心は丸い玉でなく、各棘と同じ向きの短い凧形を重ねた小さな星。明るさが飽和して根元が白く飛び、先へ向かって中心の色になる。
+// ばらつきは棘番号とシードのハッシュから作る（cbuffer に配列を持たない）。
+cbuffer constant0 : register(b0) {
+    float3 col_ctr;    // 0-2   中心の色（0.0-1.0。暖色シフト済み）
+    float bc;          // 3     中心の明るさ（露出）
+    float3 col_spike;  // 4-6   棘の色（0.0-1.0）
+    float bs;          // 7     棘の明るさ（露出）
+    float2 half_im;    // 8-9   画像の半分の大きさ (px)
+    float len_l;       // 10    棘の長さ (px)
+    float w0;          // 11    棘の基部の半幅 (px)
+    float len_c;       // 12    中心の星の棘の長さ (px)
+    float n_spk;       // 13    棘の本数
+    float seed_v;      // 14    シード
+    float v_len;       // 15    長さのばらつき (0.0-1.0)
+    float v_wid;       // 16    太さのばらつき (0.0-1.0)
+    float v_dir;       // 17    向きのばらつき (0.0-1.0)
+    float w_c;         // 18    中心の星の棘の基部の半幅 (px)
+    float rot0;        // 19    棘全体の向き（ラジアン。右回り）
+};
+
+// 棘番号とシードから、互いに独立な 0.0-1.0 の乱数を 4 つ返す（pcg4d。微粒子_H の hash44 と同じ式）。
+// x=向き / y=長さ / z=太さ / w=明るさ。
+float4 hash44(float2 id, float s) {
+    int2 ii = int2(id);
+    uint4 v = uint4(asuint(ii.x), asuint(ii.y), asuint(int(s)), 0x9e3779b9u);
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.w;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v.w += v.y * v.z;
+    v = v ^ (v >> 16u);
+    v.x += v.y * v.w;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v.w += v.y * v.z;
+    return float4(v >> 8u) * (1.0 / 16777216.0);
+}
+
+float seg_dist(float2 p, float2 a, float2 b) {
+    float2 pa = p - a;
+    float2 ba = b - a;
+    float h = saturate(dot(pa, ba) / max(dot(ba, ba), 1e-8));
+    return length(pa - ba * h);
+}
+
+// 凧形（上半分。q は棘の向きに回して y を絶対値にした座標）の被覆。付け根ほど明るく、先端で 0 になる
+float kite(float2 q, float ll, float ww) {
+    // 内側は 2 辺の半平面の共通部分
+    float ins1 = q.y - q.x - ww;
+    float ins2 = q.x * ww + q.y * ll - ll * ww;
+    float dd = min(seg_dist(q, float2(-ww, 0.0), float2(0.0, ww)),
+                   seg_dist(q, float2(0.0, ww), float2(ll, 0.0)));
+    float sd = (ins1 <= 0.0 && ins2 <= 0.0) ? -dd : dd;
+    float cov = saturate(0.5 - sd);
+    float axial = pow(saturate(1.0 - q.x / ll), 1.2);
+    return cov * axial;
+}
+
+float4 ps_rstar_h(float4 pos : SV_Position) : SV_Target {
+    float2 p = pos.xy - half_im;
+
+    int nn = int(n_spk + 0.5);
+    if (bs <= 0.0 && bc <= 0.0) nn = 0;
+    float step_a = 6.2831853 / max(n_spk, 1.0);
+    float es = 0.0;   // 棘の被覆
+    float ec = 0.0;   // 中心の星の被覆
+
+    [loop]
+    for (int i = 0; i < 24; i++) {
+        if (i >= nn) break;
+        float4 u = hash44(float2(float(i), 0.0), seed_v);
+        float th = rot0 + step_a * float(i) + v_dir * (u.x - 0.5) * 0.9 * step_a;
+        float fl = max(0.08, 1.0 + v_len * (1.5 * u.y - 1.0));
+        float fw = max(0.2, 1.0 + v_wid * (1.5 * u.z - 1.0));
+        float bi = 1.0 - 0.4 * v_len * u.w;
+
+        float cs = cos(th);
+        float sn = sin(th);
+        float2 q = float2(cs * p.x + sn * p.y, -sn * p.x + cs * p.y);
+        q.y = abs(q.y);
+
+        es = max(es, kite(q, max(len_l * fl, 1e-3), max(w0 * fw, 1e-3)) * bi);
+        // 中心の星は棘と同じ向き・同じばらつきの短い棘（長さと太さの比は棘と同じ）
+        ec = max(ec, kite(q, max(len_c * fl, 1e-3), max(w_c * fw, 1e-3)));
+    }
+
+    float3 ex = col_ctr * (bc * ec) + col_spike * (bs * es);
+    float3 rgb = float3(1.0 - exp(-ex.x), 1.0 - exp(-ex.y), 1.0 - exp(-ex.z));
+    float a = max(rgb.x, max(rgb.y, rgb.z));
+    if (a < 1e-6) return float4(0.0, 0.0, 0.0, 0.0);
+    return float4(rgb, a);   // rgb <= a なので Premultiplied Alpha として正しい
+}
+]]
+
+-- 一生の進み t（0.0-1.0）から、棘と中心の星の包絡線と、暖色への寄りを作る。
+-- 生まれ: 棘が先に一瞬伸びすぎ（t=0.10 で 1.25 倍）→ 中心の星が点から立ち上がる（0.08-0.32）。
+-- 消え: 棘は 0.22 から 0.78 まで止まらず縮み続け、中心の星は 0.60-1.00 でゆっくり縮む。色は 0.55 から暖色へ寄る。
+-- 区間の中はすべて直線（リニア）。イージングは一生の進みに掛ける移動方法で決める（ここでは足さない）。
+local function env_spike(t)
+  if t < 0.10 then
+    return 1.25 * t / 0.10
+  elseif t < 0.22 then
+    return 1.25 - 0.25 * (t - 0.10) / 0.12
+  elseif t < 0.78 then
+    -- 盛りで止めず、0.22 から 0.78 まで 1 本の直線で縮める（一生の進みを反復させても絶えず動く）
+    return 1 - (t - 0.22) / 0.56
+  end
+  return 0
+end
+
+local function env_center(t)
+  if t < 0.08 then
+    return 0
+  elseif t < 0.32 then
+    return (t - 0.08) / 0.24
+  elseif t < 0.60 then
+    return 1
+  end
+  return 1 - (t - 0.60) / 0.40
+end
+
+local function env_warm(t)
+  if t <= 0.55 then return 0 end
+  return (t - 0.55) / 0.45
+end
+
+local k = strength / 100
+local t = math.max(0, math.min(1, life / 100))
+local S = base_size
+
+-- 乱数のシードは使う直前に切り捨てる（小数のシードで形が毎フレーム変わらないように）
+local seed_v = math.floor(seed)
+local n = math.max(4, math.min(24, math.floor(spike_n + 0.5)))
+
+local irr = irregular / 100
+local vl, vw, vd = irr * var_len / 100, irr * var_wid / 100, irr * var_dir / 100
+
+-- 画像の大きさ: 一生や強さが変わっても一定（棘が最も長くなる 強さ 100・一生の包絡線の最大 1.25 倍で収める）
+-- 棘の長さ(%)・中心の星の大きさ(%)・棘の太さ(%) が大きい設定でも、先端と基部の幅と中心の星を収める
+local lm, cm = len_pct / 100, ctr_pct / 100
+local cap = math.min(4000, obj.getinfo("image_max") or 4000)
+local function extent(s)
+  return math.max(s * 1.25 * lm * (1 + 0.5 * vl),          -- 棘の先端
+                  s * 0.35 * cm * (1 + 0.5 * vl),          -- 中心の星の先端
+                  s * spike_wid / 100 * (1 + 0.5 * vw))    -- 棘の基部の半幅
+end
+local ext0 = extent(S)
+if 2 * math.ceil(ext0 + 3) > cap then
+  S = S * (cap / 2 - 3) / ext0
+  ext0 = extent(S)
+end
+-- 上限まで縮めたときの浮動小数の誤差（1997.0000000000002 など）で 2 px 増えないように、わずかに引いてから切り上げる
+local side = 2 * math.ceil(ext0 + 3 - 1e-6)
+
+-- 強さとの連動
+local L  = S * (0.3 + 0.7 * k)           -- 強さに連動する基準の長さ（太さの基準も同じ。棘の長さ(%) は掛けない）
+local Lc = L * 0.35 * cm                 -- 中心の星の棘の長さ（基準の長さの 35% × 中心の星の大きさ(%)）
+local Bs = (0.5 + 2.5 * k) * bright_s / 100
+local Bc = (0.8 + 5.2 * k ^ 1.5) * bright_c / 100
+
+-- 一生との連動
+local es_v, ec_v, w_v = env_spike(t), env_center(t), env_warm(t)
+local len_l  = L * lm * es_v
+local w0     = L * spike_wid / 100 * (0.6 + 0.4 * math.min(es_v, 1))
+local bs     = Bs * math.min(es_v, 1)
+-- 中心の星の長さは棘の包絡線によらず、中心の包絡線で伸び縮みする（棘が消えた後も小さな星が残る）。太さの比は棘と同じ
+local len_c  = Lc * (0.05 + 0.95 * ec_v)
+local w_c    = len_c * spike_wid / 100 * (0.6 + 0.4 * math.min(ec_v, 1))
+local bc     = Bc * ec_v
+
+local function rgb01(c)
+  return bit.band(bit.rshift(c, 16), 0xff) / 255,
+         bit.band(bit.rshift(c, 8), 0xff) / 255,
+         bit.band(c, 0xff) / 255
+end
+
+-- 中心の色にだけ暖色を掛ける（にじみは後ろの効果が中心の色を拾う）
+local cr, cg, cb = rgb01(col_ctr or 0xfff4e0)
+local wk = w_v * warm_amt / 100
+cg = cg * (1 + wk * (0.72 - 1))
+cb = cb * (1 + wk * (0.45 - 1))
+local sr, sg, sb = rgb01(col_spike)
+
+obj.setoption("drawtarget", "tempbuffer", side, side)
+obj.load("tempbuffer")
+
+obj.pixelshader("ps_rstar_h", "object", {}, {
+  cr, cg, cb, bc,
+  sr, sg, sb, bs,
+  side / 2, side / 2, len_l, w0,
+  len_c, n, seed_v, vl,
+  vw, vd, w_c, math.rad(dir_deg)
+})

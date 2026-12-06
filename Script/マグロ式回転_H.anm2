@@ -1,0 +1,114 @@
+-- HexBrowns Non-Commercial License 1.0
+--
+-- Copyright (c) 2026 HexBrowns
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy of this
+-- software and associated documentation files (the "Software"), to use, copy, modify,
+-- merge, publish and distribute the Software, as long as the Software and modified
+-- versions of it are not commercialized.
+--
+-- Commercializing means selling the Software or a modified version of it, or bundling
+-- it with a paid product or service.
+--
+-- Using the Software to produce videos, images and other works is permitted, including
+-- works for which the user receives payment or revenue.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+-- INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+-- PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+-- HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-- OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+-- SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--information:マグロ式回転_H v1.00 by HexBrowns
+--label:HexScript
+
+--file@file:動画ファイル
+--select@unit:片道の単位=0,秒=0,フレーム=1,拍=2
+--track@length:片道の長さ,0.001,100000,1,0.001
+--track@bpm:BPM,1,999,120,0.01
+--hide@bpm:unit~=2
+--track@start:開始位置(秒),0,100000,0,0.001
+--select@flip_axis:反転の向き=0,左右=0,上下=1
+--check@flip_on:逆再生で反転する,1
+--select@phase_start:最初の向き=0,正再生=0,逆再生=1
+
+--[[
+回転する動画素材を、正再生と逆再生で往復させる。逆再生のあいだだけ反転するので、見かけの回転の向きは変わらず、
+素材 1 往復分の長さで継ぎ目のないループになる（マグロ式回転）。
+
+- 動画ファイルには、オブジェクトと同じ動画を選ぶ（再生位置を効果の中で決めて、動画を読み直すため）
+- 片道の長さは 秒・フレーム・拍（BPM）のどれかで決める。素材の再生位置は 開始位置 から 開始位置 + 片道 までを往復する
+- グループ制御に掛けない。素材のオブジェクトに直接掛ける
+- 動画のフレームを読み直すので、重い
+
+机上検証: AI/scripts/マグロ式回転_H/verify_magro.py
+]]
+
+--[[pixelshader@ps_mgr_flip:
+cbuffer P : register(b0) {
+    float flip_x;   // 0 1 で左右反転
+    float flip_y;   // 1 1 で上下反転
+};
+Texture2D tex : register(t0);
+SamplerState smp : register(s0);
+
+float4 ps_mgr_flip(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target {
+    float2 p = uv;
+    if (flip_x > 0.5) p.x = 1.0 - p.x;
+    if (flip_y > 0.5) p.y = 1.0 - p.y;
+    return tex.SampleLevel(smp, p, 0);
+}
+]]
+
+local function num(v, d)
+  v = tonumber(v)
+  if v == nil or v ~= v then return d end
+  return v
+end
+
+if file == nil or file == "" then return end
+local fps = num(obj.framerate, 0)
+if fps <= 0 then return end
+
+-- 片道の長さ L（秒）
+local unit_n = math.floor(num(unit, 0) + 0.5)
+local len = num(length, 1)
+local L
+if unit_n == 1 then
+  L = len / fps
+elseif unit_n == 2 then
+  local b = num(bpm, 120)
+  L = (b > 0) and (len * 60 / b) or 0
+else
+  L = len
+end
+
+-- 素材の再生位置と、逆再生か
+local st = num(start, 0)
+local pos = st
+local flip = false
+if L > 0 then
+  local t = obj.frame / fps
+  local cycle = 2 * L
+  local u = t + ((math.floor(num(phase_start, 0) + 0.5) == 1) and L or 0)
+  u = u - math.floor(u / cycle) * cycle
+  if u >= cycle then u = u - cycle end
+  if u < 0 then u = 0 end
+  local fwd = u < L
+  local x = fwd and u or (cycle - u)
+  pos = st + x
+  flip = (flip_on == 1) and not fwd
+end
+
+local total = num(obj.load("movie", file, pos), 0)
+if total <= 0 then return end
+if pos >= total then
+  pos = math.max(total - 1 / fps, 0)
+  obj.load("movie", file, pos)
+end
+
+if flip then
+  local ax = math.floor(num(flip_axis, 0) + 0.5)
+  obj.pixelshader("ps_mgr_flip", "object", {"object"}, {(ax == 0) and 1 or 0, (ax == 1) and 1 or 0}, "copy", "clamp")
+end

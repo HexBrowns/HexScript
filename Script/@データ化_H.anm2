@@ -1,0 +1,336 @@
+--[[
+HexBrowns Non-Commercial License 1.0
+
+Copyright (c) 2026 HexBrowns
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this
+software and associated documentation files (the "Software"), to use, copy, modify,
+merge, publish and distribute the Software, as long as the Software and modified
+versions of it are not commercialized.
+
+Commercializing means selling the Software or a modified version of it, or bundling
+it with a paid product or service.
+
+Using the Software to produce videos, images and other works is permitted, including
+works for which the user receives payment or revenue.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+データ化_H: 画質・性能のためのアルゴリズムの癖を演出に転用するフィルタ効果
+  四分木モザイク : 色のばらつきが閾値を超える所だけ細かく分けるモザイク
+  ECB暗号化      : ブロック暗号の ECB モードの癖（同じ中身のブロックは同じ模様になる）
+
+※このコメント内で行頭にアットマークを置かないこと（セクション区切りになる）。
+検証器: AI/scripts/データ化_H/verify_data.py
+]]
+
+@四分木モザイク
+--information:四分木モザイク@データ化_H v1.00 by HexBrowns
+--label:HexScript
+--filter
+--group:分割の設定
+--select@max_block:最大ブロック=64,8=8,16=16,32=32,64=64,128=128,256=256
+--select@min_block:最小ブロック=4,1=1,2=2,4=4,8=8,16=16,32=32
+--track@threshold:閾値,0,255,24,0.1
+--group:線の設定
+--check@border:境界線,0
+--color@line_color:線の色,0xffffff
+--hide@line_color:border==0
+--track@line_w:線の太さ,1,16,1,1
+--hide@line_w:border==0
+--group
+--[[pixelshader@ps_qt_down:
+// 1 段縮小する（縦横 1/2）。出力の 1 画素が入力の 2x2 画素を受け持つ。範囲外の画素は数えない。
+//   out_mode 0 : A_k = 子の A の平均（乗算済み RGBA の平均）
+//   out_mode 1 : B_k = 子の B の平均 + 子の A の分散（RGBA の各成分の分散。並列分散の式）
+//   first 1    : 入力は元の画像（t0 = t1 = object）。1 画素の分散は 0 とみなす
+// B を二乗平均で持たず分散で持つのは、16bit float の丸めで平らな所に偽の分散が出ないようにするため
+// （平らな所では子が全部同じ値になり、m*m - m*m がちょうど 0 になる）
+Texture2D ta : register(t0);
+Texture2D tb : register(t1);
+cbuffer QTDown : register(b0) {
+    float out_mode;
+    float first;
+};
+float4 ps_qt_down(float4 pos : SV_Position) : SV_Target {
+    uint tw = 0;
+    uint th = 0;
+    ta.GetDimensions(tw, th);
+    uint2 base = uint2(pos.xy) * 2;
+    float4 sum_a = float4(0.0, 0.0, 0.0, 0.0);
+    float4 sum_a2 = float4(0.0, 0.0, 0.0, 0.0);
+    float4 sum_b = float4(0.0, 0.0, 0.0, 0.0);
+    float cnt = 0.0;
+    [unroll] for (uint j = 0; j < 2; j++) {
+        [unroll] for (uint i = 0; i < 2; i++) {
+            uint2 p = base + uint2(i, j);
+            if (p.x < tw && p.y < th) {
+                float4 a = ta.Load(int3(p, 0));
+                sum_a += a;
+                sum_a2 += a * a;
+                if (first < 0.5) {
+                    sum_b += tb.Load(int3(p, 0));
+                }
+                cnt += 1.0;
+            }
+        }
+    }
+    float inv = 1.0 / max(cnt, 1.0);
+    float4 m = sum_a * inv;
+    float4 result = m;
+    if (out_mode > 0.5) {
+        result = sum_b * inv + max(sum_a2 * inv - m * m, float4(0.0, 0.0, 0.0, 0.0));
+    }
+    return result;
+}
+]]
+--[[pixelshader@ps_qt_main:
+// 画素ごとに、大きいブロック（段 lmax）から順に「そのブロックの分散の和 <= 閾値」を調べ、最初に通った段を採る。
+// どの段も通らなければ最小ブロック（段 lmin）。これは根から葉へ四分木をたどるのと同じ結果になる
+// （同じブロックに入る画素は同じ判定を共有する）。段 L のブロックは 2^L 画素四方で、左上に揃う。
+// 出力は採った段の A（乗算済みの平均）。段 0 は元の画素。
+Texture2D src : register(t0);
+Texture2D a1 : register(t1);
+Texture2D a2 : register(t2);
+Texture2D a3 : register(t3);
+Texture2D a4 : register(t4);
+Texture2D a5 : register(t5);
+Texture2D a6 : register(t6);
+Texture2D a7 : register(t7);
+Texture2D a8 : register(t8);
+Texture2D b1 : register(t9);
+Texture2D b2 : register(t10);
+Texture2D b3 : register(t11);
+Texture2D b4 : register(t12);
+Texture2D b5 : register(t13);
+Texture2D b6 : register(t14);
+Texture2D b7 : register(t15);
+Texture2D b8 : register(t16);
+cbuffer QTMain : register(b0) {
+    float3 line_rgb;
+    float line_w;
+    float lmax;
+    float lmin;
+    float thr;
+    float use_line;
+};
+#define QT_TEST(L, TA, TB) \
+    if (!done && lmax_i >= L && lmin_i < L) { \
+        float4 v = TB.Load(int3(ip >> L, 0)); \
+        if (v.r + v.g + v.b + v.a <= thr) { chosen = L; done = true; } \
+    }
+#define QT_FETCH(L, TA) \
+    if (chosen == L) { col = TA.Load(int3(ip >> L, 0)); }
+float4 ps_qt_main(float4 pos : SV_Position) : SV_Target {
+    int2 ip = int2(pos.xy);
+    int lmax_i = int(lmax + 0.5);
+    int lmin_i = int(lmin + 0.5);
+    int chosen = lmin_i;
+    bool done = false;
+    QT_TEST(8, a8, b8)
+    QT_TEST(7, a7, b7)
+    QT_TEST(6, a6, b6)
+    QT_TEST(5, a5, b5)
+    QT_TEST(4, a4, b4)
+    QT_TEST(3, a3, b3)
+    QT_TEST(2, a2, b2)
+    QT_TEST(1, a1, b1)
+    float4 col = src.Load(int3(ip, 0));
+    QT_FETCH(1, a1)
+    QT_FETCH(2, a2)
+    QT_FETCH(3, a3)
+    QT_FETCH(4, a4)
+    QT_FETCH(5, a5)
+    QT_FETCH(6, a6)
+    QT_FETCH(7, a7)
+    QT_FETCH(8, a8)
+    if (use_line > 0.5 && chosen > 0) {
+        int2 loc = ip - ((ip >> chosen) << chosen);
+        if (float(min(loc.x, loc.y)) < line_w) {
+            col = float4(line_rgb * col.a, col.a);
+        }
+    }
+    return col;
+}
+]]
+
+-- 縮小の段（各段の A と B）を cache に作り、本体のシェーダーで段を選ぶ。
+-- 段の数は最大ブロックで決まる（2^lmax）。cache の量は元の画像の約 2/3（A と B で 1/3 ずつ）
+local budget = require("EffectUtils_Budget")
+local w, h = obj.w, obj.h
+if w < 2 or h < 2 then return end
+
+local function log2i(v)
+  local n = 0
+  while 2 ^ (n + 1) <= v do n = n + 1 end
+  return n
+end
+local lmax = log2i(tonumber(max_block) or 64)
+local lmin = log2i(tonumber(min_block) or 4)
+if lmin > lmax then lmin = lmax end
+
+local function dim(k)
+  local s = 2 ^ k
+  return math.ceil(w / s), math.ceil(h / s)
+end
+local dots = 0
+for k = 1, lmax do
+  local wk, hk = dim(k)
+  dots = dots + 2 * wk * hk
+end
+if not budget.check("四分木モザイク@データ化_H", w, h, dots) then return end
+
+for k = 1, lmax do
+  local wk, hk = dim(k)
+  local pa = (k == 1) and "object" or ("cache:datafy_qt/a" .. (k - 1))
+  local pb = (k == 1) and "object" or ("cache:datafy_qt/b" .. (k - 1))
+  local first = (k == 1) and 1 or 0
+  obj.clearbuffer("cache:datafy_qt/a" .. k, wk, hk)
+  obj.pixelshader("ps_qt_down", "cache:datafy_qt/a" .. k, { pa, pb }, { 0, first })
+  obj.clearbuffer("cache:datafy_qt/b" .. k, wk, hk)
+  obj.pixelshader("ps_qt_down", "cache:datafy_qt/b" .. k, { pa, pb }, { 1, first })
+end
+
+-- 使わない段のスロットには段 1 を渡す（シェーダーは lmax より上の段を読まない）
+local res = { "object" }
+for k = 1, 8 do
+  local kk = (k <= lmax) and k or 1
+  res[1 + k] = "cache:datafy_qt/a" .. kk
+  res[9 + k] = "cache:datafy_qt/b" .. kk
+end
+
+-- 閾値は 8bit の標準偏差（RGBA の 4 成分の分散の和の平方根）。シェーダーは分散の和と比べる
+local thr = (threshold / 255) ^ 2
+local lc = tonumber(line_color) or 0xffffff
+local lr = math.floor(lc / 65536) % 256 / 255
+local lg = math.floor(lc / 256) % 256 / 255
+local lb = lc % 256 / 255
+obj.pixelshader("ps_qt_main", "object", res, {
+  lr, lg, lb, line_w,
+  lmax, lmin, thr, border,
+})
+
+@ECB暗号化
+--information:ECB暗号化@データ化_H v1.00 by HexBrowns
+--label:HexScript
+--filter
+--group:暗号化の設定
+--track@block:ブロックサイズ,2,64,16,1
+--track@levels:量子化段数,2,64,4,1
+--track@progress:進行度,0,100,100,0.1
+--select@order:切り替え方=0,ミックス=0,ランダム順=1,走査順=2
+--track@seed:種,0,9999,0,1
+--group
+--[[pixelshader@ps_ecb_key:
+// 鍵の段: 出力の 1 画素が 1 ブロックを受け持ち、ブロック内の全画素を量子化してハッシュに畳み込む。
+// 量子化はストレートの色とアルファを各 levels 段に。ブロック内の位置も混ぜるので、
+// 「同じ中身のブロック」だけが同じ鍵になる（ブロックの位置は混ぜない = ECB）。範囲外の画素は 0 として畳む。
+// 32bit の鍵を 8bit ずつ 4 成分に分けて k/255 で書く（16bit float でも丸めて戻せる）
+Texture2D src : register(t0);
+cbuffer ECBKey : register(b0) {
+    float bsize;
+    float levels;
+};
+uint ecb_hash(uint x) {
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+float4 ps_ecb_key(float4 pos : SV_Position) : SV_Target {
+    uint tw = 0;
+    uint th = 0;
+    src.GetDimensions(tw, th);
+    uint bs = (uint)(bsize + 0.5);
+    uint2 base = uint2(pos.xy) * bs;
+    float lv = max(floor(levels + 0.5), 2.0);
+    uint h = 0x811c9dc5u;
+    [loop] for (uint j = 0; j < bs; j++) {
+        [loop] for (uint i = 0; i < bs; i++) {
+            uint2 p = base + uint2(i, j);
+            uint q = 0;
+            if (p.x < tw && p.y < th) {
+                float4 c = src.Load(int3(p, 0));
+                float a = saturate(c.a);
+                float3 st = saturate(c.rgb / max(a, 1e-6));
+                if (a <= 0.0) {
+                    st = float3(0.0, 0.0, 0.0);
+                }
+                uint3 qc = (uint3)min(floor(st * lv), float3(lv - 1.0, lv - 1.0, lv - 1.0));
+                uint qa = (uint)min(floor(a * lv), lv - 1.0);
+                q = (qc.r | (qc.g << 6) | (qc.b << 12) | (qa << 18)) + 1u;
+            }
+            h = ecb_hash(h ^ (q + (j * bs + i) * 0x9e3779b9u));
+        }
+    }
+    return float4((float)(h & 255u), (float)((h >> 8) & 255u), (float)((h >> 16) & 255u), (float)(h >> 24)) / 255.0;
+}
+]]
+--[[pixelshader@ps_ecb_out:
+// 出力の段: 画素のブロックの鍵と、ブロック内の位置と、種からハッシュを作って色にする（アルファは元のまま）。
+// 進行度: ミックスは元の画像と線形に混ぜる。ランダム順・走査順はブロックごとの順位が進行度未満なら暗号化した色にする
+Texture2D src : register(t0);
+Texture2D keyt : register(t1);
+cbuffer ECBOut : register(b0) {
+    float bsize;
+    float progress;
+    float order;
+    float seed;
+    float2 nblocks;
+};
+uint ecb_hash(uint x) {
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+float4 ps_ecb_out(float4 pos : SV_Position) : SV_Target {
+    uint2 up = uint2(pos.xy);
+    float4 c = src.Load(int3(up, 0));
+    uint bs = (uint)(bsize + 0.5);
+    uint2 bq = up / bs;
+    uint2 loc = up - bq * bs;
+    uint4 kb = (uint4)(keyt.Load(int3(bq, 0)) * 255.0 + 0.5);
+    uint key = kb.x | (kb.y << 8) | (kb.z << 16) | (kb.w << 24);
+    uint s = ecb_hash((uint)(seed + 0.5) ^ 0x6a09e667u);
+    uint n = ecb_hash(key ^ ecb_hash((loc.x | (loc.y << 8)) + s));
+    float3 enc = float3((float)(n & 255u), (float)((n >> 8) & 255u), (float)((n >> 16) & 255u)) / 255.0;
+    float4 encp = float4(enc * c.a, c.a);
+    float4 result = c;
+    if (order < 0.5) {
+        result = lerp(c, encp, progress);
+    } else {
+        float rank = (float)(ecb_hash(bq.x ^ (bq.y << 16) ^ s ^ 0x85ebca6bu) >> 8) / 16777216.0;
+        if (order > 1.5) {
+            rank = ((float)bq.y * nblocks.x + (float)bq.x + 0.5) / (nblocks.x * nblocks.y);
+        }
+        if (rank < progress) {
+            result = encp;
+        }
+    }
+    return result;
+}
+]]
+
+-- 鍵のバッファ（1 画素 = 1 ブロック）を作ってから、画素ごとに模様を描く
+local w, h = obj.w, obj.h
+if w < 1 or h < 1 then return end
+local bs = math.max(2, math.floor(block + 0.5))
+local bw, bh = math.ceil(w / bs), math.ceil(h / bs)
+local p = math.max(0, math.min(1, progress / 100))
+
+obj.clearbuffer("cache:datafy_ecb/key", bw, bh)
+obj.pixelshader("ps_ecb_key", "cache:datafy_ecb/key", { "object" }, { bs, levels })
+obj.pixelshader("ps_ecb_out", "object", { "object", "cache:datafy_ecb/key" }, {
+  bs, p, tonumber(order) or 0, seed,
+  bw, bh,
+})

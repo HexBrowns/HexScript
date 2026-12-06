@@ -1,0 +1,311 @@
+--[[
+HexBrowns Non-Commercial License 1.0
+
+Copyright (c) 2026 HexBrowns
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this
+software and associated documentation files (the "Software"), to use, copy, modify,
+merge, publish and distribute the Software, as long as the Software and modified
+versions of it are not commercialized.
+
+Commercializing means selling the Software or a modified version of it, or bundling
+it with a paid product or service.
+
+Using the Software to produce videos, images and other works is permitted, including
+works for which the user receives payment or revenue.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+アルゴリズム移動_H v1.00
+本来は計算の精度や制御のための手順の「癖」を、トラックバーの動きに転用する移動方法の集まり。
+
+  ばね積分 : 始点から終点へ、ばねとダンパーの運動方程式を数値積分して動く。
+             積分法（陽的オイラー / 半陰的オイラー / Verlet / RK4）と刻みで、
+             発散・数値減衰などの積分法の癖が出る。
+  PID追従  : 区間の終点を目標にした PID 制御で追う。むだ時間で行き過ぎて戻る。
+  時間の粒 : 動画の再生位置用。直線移動を基準に、粒ごとに少し先まで進めて戻す（グラニュラー）と、
+             フレームの入れ替え・抜け・重複（ジッター）を起こす。
+
+どの節も、区間の値はその時刻から毎回計算し直す（前のフレームの状態を使わない）。
+検証器: AI/scripts/アルゴリズム移動_H/verify_algo_move.py
+
+※このコメント内で行頭にアットマークを置かないこと（マルチセクションの区切りになる）。
+]]
+
+@ばね積分
+--information:ばね積分@アルゴリズム移動_H v1.00 by HexBrowns
+--label:HexScript
+--param:積分法/select/陽的オイラー=0/半陰的オイラー=1/Verlet=2/RK4=3,1
+--param:固さ(Hz),2
+--param:減衰比,0.3
+--param:刻み(フレーム),1
+--param:引き継ぎ/select/静止から=0/速度を引き継ぐ=1/位置と速度を引き継ぐ=2,0
+
+-- x'' = -ω²(x - 終点) - 2ζω x'（ω = 2π × 固さ、ζ = 減衰比）を、刻み（フレーム）ごとに 1 回積分する。
+-- 刻みの間は前後の積分点を直線でつなぐ。刻みを大きくすると ωh が大きくなり、
+--   陽的オイラーは ωh > 2ζ で振幅が増える（エネルギーが増えて暴れる）
+--   半陰的オイラー・Verlet は ωh < 2 までは振幅を保つ / RK4 は ωh < 約 2.8 まで保ち、少し減衰する
+-- 引き継ぎ: 静止から = 区間ごとに始点・速度 0 から / 速度を引き継ぐ = 始点から、前の区間の終わりの速度で /
+--           位置と速度を引き継ぐ = 前の区間の終わりの状態のまま目標だけ変わる（前の区間を計算し直す）
+-- 発散した値は 始点と終点の差の 1000 倍で止める。
+
+local gp = obj.getpoint
+local n = gp("num")
+if n < 2 then return gp(0) end
+local idx, r = math.modf(gp("index"))
+if idx >= n - 1 then idx, r = n - 2, 1 end
+if idx < 0 then idx, r = 0, 0 end
+local method, freq, zeta, step, carry = gp("param")
+method = math.floor((tonumber(method) or 1) + 0.5)
+freq = math.max(0, tonumber(freq) or 2)
+zeta = math.max(0, tonumber(zeta) or 0.3)
+step = tonumber(step) or 1
+if not (step >= 0.01) then step = 0.01 end
+carry = math.floor((tonumber(carry) or 0) + 0.5)
+local fps = tonumber(gp("framerate")) or 30
+if not (fps > 0) then fps = 30 end
+local w = 2 * math.pi * freq
+local w2, damp = w * w, 2 * zeta * w
+local MAX_STEPS = 100000
+
+local function acc(x, v, g)
+  return -w2 * (x - g) - damp * v
+end
+
+local function advance(x, v, g, h)
+  if method == 0 then
+    -- 陽的オイラー: 位置も速度も前の状態から
+    return x + v * h, v + acc(x, v, g) * h
+  elseif method == 1 then
+    -- 半陰的オイラー: 速度を先に更新し、新しい速度で位置を進める
+    local nv = v + acc(x, v, g) * h
+    return x + nv * h, nv
+  elseif method == 2 then
+    -- 速度 Verlet（減衰の項は予測した速度で評価）
+    local a0 = acc(x, v, g)
+    local nx = x + v * h + 0.5 * a0 * h * h
+    local a1 = acc(nx, v + a0 * h, g)
+    return nx, v + 0.5 * (a0 + a1) * h
+  end
+  -- RK4
+  local hh = 0.5 * h
+  local k1x, k1v = v, acc(x, v, g)
+  local k2x, k2v = v + hh * k1v, acc(x + hh * k1x, v + hh * k1v, g)
+  local k3x, k3v = v + hh * k2v, acc(x + hh * k2x, v + hh * k2v, g)
+  local k4x, k4v = v + h * k3v, acc(x + h * k3x, v + h * k3v, g)
+  return x + h / 6 * (k1x + 2 * k2x + 2 * k3x + k4x), v + h / 6 * (k1v + 2 * k2v + 2 * k3v + k4v)
+end
+
+-- 状態 (x, v) から目標 g へ、区間の長さ T（秒）のうち tau 秒ぶん進めた状態を返す
+local function simulate(x, v, g, T, tau)
+  local h = math.max(step / fps, T / MAX_STEPS)
+  local lim = 1000 * math.max(math.abs(g - x), math.abs(v) / math.max(w, 1), 1e-9)
+  local q = tau / h
+  local k = math.floor(q + 1e-9)
+  local phi = q - k
+  if phi < 1e-9 then phi = 0 end
+  for _ = 1, k do
+    x, v = advance(x, v, g, h)
+    if not (math.abs(x - g) <= lim) then
+      -- 発散: 振り切れた側で止める
+      return g + ((x - g) >= 0 and lim or -lim), 0
+    end
+  end
+  if phi > 0 then
+    local nx, nv = advance(x, v, g, h)
+    if not (math.abs(nx - g) <= lim) then
+      nx, nv = g + ((nx - g) >= 0 and lim or -lim), 0
+    end
+    x, v = x + (nx - x) * phi, v + (nv - v) * phi
+  end
+  return x, v
+end
+
+local x, v = gp(0), 0
+if carry ~= 0 then
+  for j = 0, idx - 1 do
+    local Tj = gp("time", j + 1) - gp("time", j)
+    if carry == 1 then x = gp(j) end
+    if Tj > 0 then x, v = simulate(x, v, gp(j + 1), Tj, Tj) end
+  end
+end
+if carry ~= 2 then x = gp(idx) end
+if carry == 0 then v = 0 end
+local T = gp("time", idx + 1) - gp("time", idx)
+if not (T > 0) then return gp(idx + 1) end
+x = simulate(x, v, gp(idx + 1), T, r * T)
+return x
+
+@PID追従
+--information:PID追従@アルゴリズム移動_H v1.00 by HexBrowns
+--label:HexScript
+--param:P(比例),25
+--param:I(積分),0
+--param:D(微分),6
+--param:むだ時間(フレーム),3
+--param:引き継ぎ/select/区間ごとに静止から=0/前の区間から引き継ぐ=1,1
+
+-- 質点（x'' = u）を PID 制御で区間の終点（目標）へ追わせる。
+--   u = P·e + I·∫e dt - D·(観測値の変化の速さ)、e = 目標 - 観測値。観測値は むだ時間 だけ前の位置
+-- D は観測値に掛ける（目標が中間点で跳んでも蹴らない）。1 フレームを 4 回に分けて半陰的オイラーで積分する。
+-- 前の区間から引き継ぐ: 開始点から今の時刻までを毎回計算し直し、中間点の時刻で目標だけが次の点へ変わる。
+-- 区間ごとに静止から: 区間の始点・速度 0・積分 0 から始める。
+-- 発散した値は 点の値の幅の 1000 倍で止める。
+
+local gp = obj.getpoint
+local n = gp("num")
+if n < 2 then return gp(0) end
+local idx, r = math.modf(gp("index"))
+if idx >= n - 1 then idx, r = n - 2, 1 end
+if idx < 0 then idx, r = 0, 0 end
+local kp, ki, kd, delay, carry = gp("param")
+kp = tonumber(kp) or 25
+ki = tonumber(ki) or 0
+kd = tonumber(kd) or 6
+delay = math.min(math.max(tonumber(delay) or 3, 0), 300)
+carry = math.floor((tonumber(carry) or 1) + 0.5)
+local fps = tonumber(gp("framerate")) or 30
+if not (fps > 0) then fps = 30 end
+local SUB = 4
+local MAX_STEPS = 400000
+
+local vals, times = {}, {}
+for j = 0, n - 1 do
+  vals[j] = gp(j)
+  times[j] = gp("time", j)
+end
+
+local first, ts, span
+if carry == 1 then
+  first, ts, span = 0, times[0], times[n - 1] - times[0]
+else
+  first, ts, span = idx, times[idx], times[idx + 1] - times[idx]
+end
+if not (span > 0) then return vals[idx + 1] end
+local h = math.max(1 / (fps * SUB), span / MAX_STEPS)
+local L = math.floor(delay / fps / h + 0.5)
+local tau = times[idx] + r * (times[idx + 1] - times[idx]) - ts
+if tau < 0 then tau = 0 end
+local q = tau / h
+local K = math.floor(q + 1e-9)
+local phi = q - K
+if phi < 1e-9 then phi = 0 end
+
+local lo, hi = vals[first], vals[first]
+for j = first, (carry == 1) and (n - 1) or (idx + 1) do
+  lo, hi = math.min(lo, vals[j]), math.max(hi, vals[j])
+end
+local lim = 1000 * math.max(hi - lo, 1e-9)
+
+local x0 = vals[first]
+local x, v, integ = x0, 0, 0
+local hist, HN = {}, L + 1
+local meas_prev = x0
+local seg = first
+-- K 回進めた位置 x_k と、端数があればもう 1 回進めた位置を直線でつなぐ
+local x_k = x0
+local total = K + ((phi > 0) and 1 or 0)
+for i = 0, total - 1 do
+  hist[i % HN] = x
+  local meas = (i >= L) and hist[(i - L) % HN] or x0
+  local s = ts + i * h
+  if carry == 1 then
+    while seg < n - 2 and s >= times[seg + 1] - 1e-9 do seg = seg + 1 end
+  end
+  local e = vals[seg + 1] - meas
+  integ = integ + e * h
+  local u = kp * e + ki * integ - kd * (meas - meas_prev) / h
+  meas_prev = meas
+  v = v + u * h
+  x = x + v * h
+  if not (math.abs(x - x0) <= lim) then
+    x = x0 + ((x - x0) >= 0 and lim or -lim)
+    v, integ = 0, 0
+  end
+  if i == K - 1 then x_k = x end
+end
+if phi > 0 then
+  return x_k + (x - x_k) * phi
+end
+return x_k
+
+@時間の粒
+--information:時間の粒@アルゴリズム移動_H v1.00 by HexBrowns
+--label:HexScript
+--param:粒の長さ(フレーム),6
+--param:戻し量(%),50
+--param:乱れの確率(%),15
+--param:種,1
+
+-- 動画の「再生位置」用。始点から終点への直線移動を基準にする。
+-- グラニュラー: 粒の長さ G フレームごとに、粒の中は基準の 1/(1 - 戻し量) 倍の速さで進み、次の粒の頭で基準の位置へ戻る。
+--   戻し量 50% なら粒の中は 2 倍速で、粒の終わりに進んだ分の半分を戻す。基準をゆっくり（素材の 0.5 倍速など）にすると、
+--   素材の等倍の粒が重なりながら引き延ばされる。G = 1 か 戻し量 0 で直線移動そのまま
+-- ジッター: 2 フレームの組ごとに、乱れの確率で 入れ替え / 抜け（前を飛ばして後ろを 2 回）/ 重複（前を 2 回）のどれかを起こす。
+--   乱数はフレーム番号と種から決まる（シークしても同じ）。区間の最初の組は乱さない（始まりは始点の値）
+
+local gp = obj.getpoint
+local n = gp("num")
+if n < 2 then return gp(0) end
+local idx, r = math.modf(gp("index"))
+if idx >= n - 1 then idx, r = n - 2, 1 end
+if idx < 0 then idx, r = 0, 0 end
+local grain, back, prob, seed = gp("param")
+grain = math.max(1, math.floor((tonumber(grain) or 6) + 0.5))
+back = math.min(math.max((tonumber(back) or 50) / 100, 0), 0.9)
+prob = math.min(math.max((tonumber(prob) or 15) / 100, 0), 1)
+seed = math.floor(tonumber(seed) or 1)
+local fps = tonumber(gp("framerate")) or 30
+if not (fps > 0) then fps = 30 end
+local st, ed = gp(idx), gp(idx + 1)
+local T = gp("time", idx + 1) - gp("time", idx)
+if not (T > 0) then return ed end
+local N = T * fps
+local stepv = (ed - st) / N
+local fr = r * N
+local fi = math.floor(fr + 1e-6)
+local frac = fr - fi
+if frac < 0 then frac = 0 end
+
+-- 決定的な整数ハッシュ（2^31-1 を法に、積が 2^53 を超えないよう 16 ビットに割って掛ける）
+local M31 = 2147483647
+local function mulmod(a, b)
+  local bh = math.floor(b / 65536)
+  local bl = b - bh * 65536
+  return ((a * bh % M31) * 65536 % M31 + a * bl) % M31
+end
+local function hash(a, b, c)
+  local h = (a * 73856093 + b * 19349663 + c * 83492791 + 1) % M31
+  h = mulmod(h + 1, (h + 7919) % M31)
+  h = (h * 48271 + 12345) % M31
+  h = mulmod(h + 3, (h + 104729) % M31)
+  h = (h * 48271 + 11) % M31
+  return h / M31
+end
+
+local e = fi
+local pair = math.floor(fi / 2)
+if pair > 0 and prob > 0 and hash(pair, seed, 1) < prob then
+  local kind = math.floor(hash(pair, seed, 2) * 3)
+  local a = pair * 2
+  if kind == 0 then
+    e = (fi == a) and (a + 1) or a   -- 入れ替え
+  elseif kind == 1 then
+    e = a + 1                        -- 抜け: a を飛ばして a+1 を 2 回
+  else
+    e = a                            -- 重複: a を 2 回（a+1 を飛ばす）
+  end
+end
+local emax = math.ceil(N - 1e-6)
+if e > emax then e = emax end
+if e < 0 then e = 0 end
+
+local j = math.floor(e / grain)
+local m = e - j * grain
+local k = 1 / (1 - back)
+return st + stepv * (j * grain + (m + frac) * k)

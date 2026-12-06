@@ -17,7 +17,50 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ---
 
-This license applies to the files written by HexBrowns.
+This license applies to the files written by HexBrowns, except the files listed below
+under "Non-commercial files".
 The files listed under "改造（元作品の作者またはライセンスが不明）" in THIRD_PARTY_NOTICES.md
 are modifications of works by other authors; the rights to the original parts remain with
 their authors, and this license does not grant any rights to those parts.
+
+---
+
+Non-commercial files
+
+The following files are not covered by the MIT No Attribution license above.
+They are licensed under the HexBrowns Non-Commercial License 1.0 in LICENSE_NONCOMMERCIAL.
+
+Script/@アルゴリズム移動_H.tra2
+Script/@データ化_H.anm2
+Script/@フレーム_H.anm2
+Script/@動きの補助_H.anm2
+Script/@図形モーション_H.anm2
+Script/@強調語_H.anm2
+Script/@文字列変化_H.obj2
+Script/@画風変換_H.anm2
+Script/@経路探索_H.obj2
+Script/@結晶とにじみ_H.anm2
+Script/@走査開示_H.anm2
+Script/@距離場_H.anm2
+Script/@配色_H.anm2
+Script/カウントアップ_H.obj2
+Script/グループ遅延_H.anm2
+Script/ノード_H.anm2
+Script/マグロ式回転_H.anm2
+Script/ランダムスター_H.obj2
+Script/ローリングシャッター_H.anm2
+Script/個別端揃え_H.anm2
+Script/吹き出し_H.obj2
+Script/基準揃え_H.anm2
+Script/正多面体_H.obj2
+Script/等倍パララックス_H.anm2
+Script/複数波紋_H.anm2
+Script/配色見本_H.obj2
+Script/随伴_H.anm2
+Script/DecorativeMosaic_H/decorative_mosaic.mod2
+Script/CrystalInk_H/crystal_ink.mod2
+Script/EffectUtils_DistanceField.lua
+Script/EffectUtils_GridSearch.lua
+Script/EffectUtils_Mojibake.lua
+Script/EffectUtils_MojiHenka.lua
+Preset/吹き出し_H.*.preset

@@ -1,0 +1,791 @@
+-- HexBrowns Non-Commercial License 1.0
+--
+-- Copyright (c) 2026 HexBrowns
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy of this
+-- software and associated documentation files (the "Software"), to use, copy, modify,
+-- merge, publish and distribute the Software, as long as the Software and modified
+-- versions of it are not commercialized.
+--
+-- Commercializing means selling the Software or a modified version of it, or bundling
+-- it with a paid product or service.
+--
+-- Using the Software to produce videos, images and other works is permitted, including
+-- works for which the user receives payment or revenue.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+-- INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+-- PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+-- HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-- OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+-- SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--information:グループ遅延_H v1.43.1 by HexBrowns
+--label:HexScript
+--group:遅延の設定
+--track@delay:遅延(ms),-10000,10000,100,1,,0.1
+--select@delay_mode:遅延の指定=0,1段ごと=0,最初と最後の差=1
+--select@order:順番=0,レイヤー順=0,中央から=1,ランダム=2,指定=3,左右の位置（左から）=4,上下の位置（上から）=5,中央から左右へ=6,中央から外へ=7
+--check@reverse:逆順,0
+--hide@reverse:order==2
+--string@custom_order:指定の順番,
+--hide@custom_order:order~=3
+--select@dist_mode:配り方=0,等間隔=0,ベジェ=1
+--value@dist_bezier:配り方のベジェ,{0.42,0,0.58,1}
+--hide@dist_bezier:dist_mode~=1
+--track@spread:ばらつき%,0,100,0,0.1
+--track@seed:シード,-10000,10000,0,1
+--track@shake_amt:時間ブレ,0,1000,0
+--value@interval:時間ブレ周期,100
+--string@extra_at:追加遅延の番号,
+--string@extra_sec:追加遅延(秒),
+--group
+--group:段の数え方の設定
+--check@count_mode:空きレイヤー,0
+--check@nest_mode:入れ子のグループ制御,0
+--group
+--group:遅らせる動きの設定
+--check@do_coord:座標,1
+--check@do_rot:回転,1
+--check@do_scale:拡大率,1
+--check@do_alpha:透明度,1
+--check@do_group:グループ制御の動き,1
+--group
+--check@hide_last:最後の中間点で非表示,0
+--check@diag:診断ログ,0
+
+--[[
+グループ遅延_H v1.43.1
+
+v1.43.1: シードを --value@ から --track@ に戻した（範囲 −10000〜10000・既定値 0・移動単位 1。v1.42 と同じ定義）。
+  シードはランダム順・ばらつき・時間ブレの乱数の種で、コマ単位の切り替えや移動方法（中間点・イージング）を使えるトラックバーにした（2026-11-12 の基準）。
+  時間ブレ周期は変数項目のまま。シードの読み取りは小数の切り捨て（floor）だけ。設定項目の型が変わるので、AviUtl2 の再起動が要る。実機未確認
+
+v1.43: 項目の種類を使い分けに合わせた（項目名＝保存キーは変えていない）。設定項目が変わるので、AviUtl2 の再起動が要る。実機未確認
+  順番: 逆向きの対を「並べ方 ＋ チェック 逆順」に整理した（個別遅延_H と同じ形）。並べ方は
+    レイヤー順 / 中央から / ランダム / 指定 / 左右の位置（左から） / 上下の位置（上から） / 中央から左右へ / 中央から外へ の 8 つ。
+    v1.42 までの 11 通りは次の組で同じ並びになる（verify_group_delay.py の「旧い順番の対応」）:
+      上のレイヤーから＝レイヤー順 / 下のレイヤーから＝レイヤー順＋逆順 / 中央から＝中央から / 外側から＝中央から＋逆順 /
+      ランダム＝ランダム / 指定＝指定 / 左から＝左右の位置 / 右から＝左右の位置＋逆順 / 上から＝上下の位置 / 中央から左右へ・中央から外へ＝同じ名前
+    逆順は、レイヤー順・中央から・指定では段の並びを逆にする（指定では書いた順番の逆）、左右の位置は右から、上下の位置は下から、
+    中央から左右へ・中央から外へは外から中央へ、になる。ランダムでは意味が無いので隠す。
+    オブジェクトに直接追加したとき（位置を読めない）の 位置で決める 4 つの並べ方は、v1.42 と同じく 逆順に関わらずレイヤー順（逆順なし）になる。
+    ラベルが消えるのは 上のレイヤーから・下のレイヤーから・外側から・左から・右から・上から。保存済みの値がこれらだと初期値（レイヤー順）に戻る
+  空きレイヤー・入れ子のグループ制御: リストからチェックボックスへ（ON＝数える／グループ制御ごと。OFF が従来の 数えない／オブジェクトごと）。
+    保存済みの値「数えない」「オブジェクトごと」は初期値（OFF）と同じ動きに、「数える」「グループ制御ごと」は OFF に戻る
+  シード・時間ブレ周期: トラックバーから変数項目（--value@）へ。動かさない値なので。数でないものと範囲の外は、読む前に旧い範囲
+    （シード −10000〜10000、時間ブレ周期 0〜1000）へ収める。保存済みの数はそのまま読める
+    （シードは v1.43.1 でトラックバーに戻した。時間ブレ周期は変数項目のまま）
+
+v1.42: 「順番」に位置で決める 5 つを足した（左から・右から・上から・中央から左右へ・中央から外へ。既存の選択肢と保存済みの値は変えていない）。
+  各単位の位置は、その単位のメディアオブジェクトの標準描画の X / Y を、そのオブジェクトの開始点（時刻 0）で読む（入れ子のグループ制御を 1 単位にしたときは、その中で最初のメディアオブジェクト）。
+  位置が同じ（0.5 以内）の単位は同じ段で動く。左から＝X が小さい順、右から＝X が大きい順、上から＝Y が小さい順（Y は下が正）、
+  中央から左右へ＝全単位の X の範囲の中央からの X の距離が近い順、中央から外へ＝X と Y の範囲の中央からの距離が近い順。
+  遅れは段（位置の違いの数）ごと。空きレイヤー は使わない。オブジェクトに直接追加したときは位置を読めないので 上のレイヤーから と同じ。
+  「時間ブレ」「時間ブレ周期」を足した（個別遅延_H と同じ。初期値の時間ブレ 0 は今までと同じ動き）。単位ごとに違う乱数を、周期（100＝1 秒）ごとの値の間をなめらかにつないで順番の位置に足す
+  （振れ幅は ±時間ブレ÷10 段。周期 0 は毎フレーム変わる）。乱数の種はシード。設定項目が増えるので、AviUtl2 の再起動が要る。実機未確認
+
+v1.41:「追加遅延の番号」「追加遅延(秒)」の 2 欄を --value@ から --string@ に替えた（項目名・並び・既定値は同じ）。
+  --value@ は値を Lua の式として読むので、「17, 2」のように 2 つ以上書くと構文エラーになる、または 1 つ目だけが数として残っていた。
+  --string@ は書いた文字をそのまま受けるので、「3,6」「3、6」「3 6」のどれも読める。保存済みのプロジェクトの旧い値（数や空の文字）も同じ動きで読める。
+  設定項目の型が変わるので、AviUtl2 の再起動が要る。実機未確認
+
+遅延の単位（v1.40）
+  遅延は ms（ミリ秒。個別遅延_H と同じ）、追加遅延は秒。項目名「遅延(秒)」を「遅延(ms)」へ変えたので、保存済みの値は初期値（100ms）に戻る
+
+追加遅延（v1.40。個別遅延_H v1.30 と同じ）
+  追加遅延の番号 = 「3,6」のように複数書ける（全角の数字・，・、も可）。動く順が ○ 番目以降の段を、さらに 追加遅延(秒) 秒遅らせ、
+  書いた番号を超えるたびに追加分が重なる（空欄で無効）。
+  動く順は 順番 の位置を 0 始まりで丸めて 1 を足した番号（配り方・ばらつき の前）。実機未確認
+
+配り方（v1.30。After Effects の Lazy に当たる）
+  等間隔 = 段ごとに同じだけ遅れる（v1.20 まで）。ベジェ = 順番の位置（最初 0〜最後 1）を 配り方のベジェ {x1,y1,x2,y2}
+  （CurveEditor_H のベジェと同じ 4 つの数）で写す。最初と最後の段の遅れは変えず、間の段の遅れに緩急を付ける
+  （例 {0.42,0,0.58,1} は最初と最後の近くの段が詰まり、真ん中が開く）。ばらつき は配り方の後に足す
+
+グループ制御に追加して使う。グループ制御が配下のオブジェクトに与えている動きを、
+配下のオブジェクトがレイヤー順に遅れて追う（波のように動く）。
+発想は @DelayMove.anm2 の Delay個別（個別オブジェクトを順に遅らせる）。こちらはレイヤー単位。
+
+オブジェクトに直接追加したとき（v1.20）
+  @DelayMove.anm2 の Delay個別 と同じく、そのオブジェクトの動きを個別オブジェクトが順に遅れて追う。
+  段 = 個別オブジェクトの番号（obj.index + 1）、段の数 = obj.num。段の数え方の設定は使わない
+  遅らせる動き（そのオブジェクトにあるもの）
+    座標   : 標準描画の X / Y / Z と、そのオブジェクトに追加した「座標」効果
+    回転   : 標準描画の X軸回転 / Y軸回転 / Z軸回転 と、「回転」効果
+    拡大率 : 標準描画の拡大率（X / Y / Z）と、「拡大率」効果
+    透明度 : 標準描画の透明度と、「透明度」効果
+  順番の「レイヤー順」は先頭の個別オブジェクトから、「レイヤー順」＋逆順は最後から
+  標準描画の拡大率 0・透明度 100 の時点は戻せない（本体が後から掛けるため。Delay個別 と同じ制約）
+
+最後の中間点で非表示（v1.20）
+  遅れた時刻が最後の中間点に届いたオブジェクトを消す（中間点の後は終点だけ＝そこで止まる動き）。
+  中間点で順に止まる動きなら、止まった順に消える。中間点が無ければ何もしない
+  中間点はグループ制御に追加したときはグループ制御の、直接追加したときはそのオブジェクトのもの
+  グループ制御の中間点の時刻は直接読めないので、遅らせる動き（グループ制御自身と座標・回転・拡大率・透明度の効果）の
+  値から探す。中間点の前後 2 フレームで何も動いていないと位置が決まらないので、消さない
+
+遅らせる動き（グループ制御のオブジェクトにあるものだけ）
+  座標               : グループ制御に追加した「座標」効果の X / Y / Z（複数あれば全部）
+  回転               : グループ制御に追加した「回転」効果の X / Y / Z（複数あれば全部）
+  拡大率             : グループ制御に追加した「拡大率」効果の 拡大率 / X / Y / Z（v1.10）
+  透明度             : グループ制御に追加した「透明度」効果の 透明度（v1.10）
+  グループ制御の動き : グループ制御自身の X / Y / Z・X軸回転 / Y軸回転 / Z軸回転・拡大率
+
+段の数え方（v1.10）
+  段 = グループ制御の対象の範囲にある「単位」を上から 1, 2, 3 … と数えた番号
+  単位 = メディアオブジェクトのあるレイヤー（obj.getvalue("layerN.x") が値を返すレイヤー）。
+         フィルタオブジェクト・フィルタ効果オブジェクト・グループ制御・音声は単位にならない
+  入れ子のグループ制御 = ON（グループ制御ごと）のときは、中のグループ制御 1 つ（とその対象）を 1 単位にする
+  空きレイヤー = ON（数える）のときは、番号を「最初の単位からのレイヤーの差 + 1」にする（空きも 1 段）
+  オブジェクトの有無は今のフレームで見る。途中で現れる・消えるオブジェクトがあると、その時点で番号が変わる
+
+順番 指定（v1.10）
+  指定の順番に、上の番号を動く順に「,」で区切って書く。「+」（または空白）でつなぐと同時に動く。
+  例 3,1+4,2 → 3 番が最初、次に 1 番と 4 番、最後に 2 番。全角の数字・，・、・＋も使える。
+  書かなかった番号は、書いた順番の後に番号の小さい順で続く
+
+仕組み
+  単位ごとに遅れ d を決め、グループ制御の設定値を「今」と「d 秒前」の 2 時点で
+  obj.getvalue(グループ制御のレイヤー, 効果名, 項目名, 時刻) で読む。
+    座標・回転の効果     : 差（d 秒前 − 今）を obj.ox / obj.rx などへ足す
+    拡大率・透明度の効果 : 比（d 秒前 ÷ 今）を obj.sx など / obj.alpha に掛ける。今が 0 のときは
+                           効果を掛ける前を 1 とみなして d 秒前の値にする
+    グループ制御自身     : 見える位置が d 秒前の変換と同じになるよう、今の変換の逆で戻した位置へ動かす
+                           （見える位置 = T + R(拡大率 × 局所位置)。R は Rz→Ry→Rx の順に掛かる）
+  global は使わない。時刻だけで値が決まるので、シーク・プレビュー・出力で同じ絵になる
+
+シード
+  obj.rand にそのまま渡す。マイナスなら種が同じ限りどのオブジェクトでも同じ乱数、
+  プラス（0 を含む）なら種が同じでもオブジェクトごとに違う乱数（lua.txt の obj.rand）
+
+使い方の注意
+  - グループ制御の効果の一番下に置く（上の効果まで含めた位置を基準に、グループ制御自身の回転・拡大を戻すため）
+  - 遅れた分の動きが終わるまで、同じグループ制御オブジェクトを伸ばしておく（中間点で動きを止める）
+  - 遅れた時刻はグループ制御の先頭と末尾の間に収める（範囲外を読むと値が直線で延びるため）
+]]
+
+local gv = obj.getvalue
+local floor, abs, min, max = math.floor, math.abs, math.min, math.max
+local rad, deg, sin, cos = math.rad, math.deg, math.sin, math.cos
+
+local function flag(v) return v == 1 or v == true end
+
+local function num(v, def)
+  v = tonumber(v)
+  if v == nil then return def end
+  return v
+end
+
+-- v1.43: 時間ブレ周期は変数項目（--value@）。式として読まれて数でないものが届いても、旧いトラックバーの範囲へ収めて数にする
+-- （シードは v1.43.1 でトラックバーに戻した。読む直前に floor で整数にする）
+interval = min(max(num(interval, 100), 0), 1000)
+
+-- obj.getvalue(レイヤー, 効果, 項目) は対象が無いと「戻り値なし」になる（nil ではない）。
+-- tonumber(gv(...)) と直接書くと引数なしの tonumber になってエラーで止まるので、いったん変数に受ける
+-- （実機 2026-10-02、検証 GDL-12: bad argument #1 to 'tonumber' (value expected)）
+local function gv_num(...)
+  local v = gv(...)
+  return tonumber(v)
+end
+
+-- グループ制御に追加したら配下をレイヤー順に、オブジェクトに直接追加したら個別オブジェクトを番号順に遅らせる。
+-- 直接追加したときは obj.frame がそのオブジェクトの基準になる（ルール au2-lua-pitfalls「フレーム番号も食い違う」）ので、
+-- 読む値もそのオブジェクトのものにそろえる
+local g = obj.effect_layer
+if g == nil then return end
+local single = (g == obj.layer)
+if not single then
+  local group_targets = gv_num(g, "グループ制御", "対象レイヤー数")
+  if group_targets == nil then return end
+  if obj.layer <= g then return end
+end
+
+-- ------------------------------------------------------------------ 単位を数える
+
+-- 自分の番号 m（1 始まり）・番号の最大 n・順番 指定で使う全単位の番号 unit_nums
+local m, n
+local my_index = nil
+local unit_nums = {}
+local units = {}
+
+if single then
+  local idx = floor(tonumber(obj.index) or 0)
+  m = idx + 1
+  n = max(floor(tonumber(obj.num) or 1), m, 1)
+  for i = 1, n do unit_nums[i] = i end
+else
+  local group_targets = gv_num(g, "グループ制御", "対象レイヤー数")
+  local range_last = (group_targets > 0) and (g + floor(group_targets)) or (g + 100)
+
+  local function is_media(layer)
+    return gv("layer" .. layer .. ".x") ~= nil
+  end
+
+  local function inner_targets(layer)
+    return gv_num(layer, "グループ制御", "対象レイヤー数")
+  end
+
+  -- units[i] = { layer = 単位の先頭のレイヤー, from = 範囲の先頭, to = 範囲の末尾 }
+  local L = g + 1
+  while L <= range_last do
+    local inner = (nest_mode == 1) and inner_targets(L) or nil
+    if inner ~= nil then
+      local e = (inner > 0) and min(L + floor(inner), range_last) or range_last
+      for M = L + 1, e do
+        if is_media(M) then
+          units[#units + 1] = { layer = L, from = L + 1, to = e, rep = M }
+          break
+        end
+      end
+      L = e + 1
+    else
+      if is_media(L) then units[#units + 1] = { layer = L, from = L, to = L, rep = L } end
+      L = L + 1
+    end
+  end
+
+  for i, u in ipairs(units) do
+    if obj.layer >= u.from and obj.layer <= u.to then my_index = i break end
+  end
+  if my_index == nil then
+    -- 数えられなかった（範囲の外など）。グループ制御からのレイヤーの差で代える
+    m, n = obj.layer - g, max(obj.layer - g, #units)
+  elseif count_mode == 1 then
+    m = units[my_index].layer - units[1].layer + 1
+    n = units[#units].layer - units[1].layer + 1
+  else
+    m, n = my_index, #units
+  end
+  for i, u in ipairs(units) do
+    unit_nums[i] = (count_mode == 1) and (u.layer - units[1].layer + 1) or i
+  end
+end
+
+-- ------------------------------------------------------------------ 順番
+
+-- 「3,1+4,2」を { [3] = 0, [1] = 1, [4] = 1, [2] = 2 }（番号 → 何番目に動くか）と段の数にする
+local function parse_order(s)
+  s = tostring(s or "")
+  s = s:gsub("，", ","):gsub("、", ","):gsub("＋", "+"):gsub("　", " ")
+  for dgt = 0, 9 do
+    s = s:gsub(string.char(0xEF, 0xBC, 0x90 + dgt), tostring(dgt))
+  end
+  local rank, steps = {}, 0
+  for token in s:gmatch("[^,]+") do
+    local any = false
+    for numtxt in token:gmatch("%d+") do
+      local v = tonumber(numtxt)
+      if rank[v] == nil then rank[v] = steps end
+      any = true
+    end
+    if any then steps = steps + 1 end
+  end
+  return rank, steps
+end
+
+-- v1.42: 位置で決める順番。v1.43 で kind を 4=左右の位置（左から）・5=上下の位置（上から）・6=中央から左右へ・7=中央から外へ にし、
+-- 逆順 rev は 左右の位置＝右から・上下の位置＝下から（並べる値の符号を反転）、中央から＝外から中央へ（段を反転）にする。
+-- 各単位の代表のメディアオブジェクト（入れ子を 1 単位にしたときは中で最初のもの）の標準描画の X / Y を、そのオブジェクトの開始点（時刻 0）で読む。
+-- 時刻 0 で読むのは、動くオブジェクトでも順番がフレームごとに入れ替わらないようにするため。読めないときは 0
+-- 並べる値が POS_TOL（画素）以内の単位は同じ段にする。段の番号（0 始まり）と、段の数 − 1 を返す
+local POS_TOL = 0.5
+local function position_rank(kind, rev)
+  local xs, ys = {}, {}
+  local x_lo, x_hi, y_lo, y_hi
+  for i, u in ipairs(units) do
+    local lay = u.rep or u.layer
+    local x = gv_num("layer" .. lay .. ".x", 0) or 0
+    local y = gv_num("layer" .. lay .. ".y", 0) or 0
+    xs[i], ys[i] = x, y
+    x_lo = x_lo and min(x_lo, x) or x
+    x_hi = x_hi and max(x_hi, x) or x
+    y_lo = y_lo and min(y_lo, y) or y
+    y_hi = y_hi and max(y_hi, y) or y
+  end
+  local cx, cy = (x_lo + x_hi) / 2, (y_lo + y_hi) / 2
+  local keys = {}
+  for i = 1, #units do
+    if kind == 4 then keys[i] = rev and -xs[i] or xs[i]
+    elseif kind == 5 then keys[i] = rev and -ys[i] or ys[i]
+    elseif kind == 6 then keys[i] = abs(xs[i] - cx)
+    else keys[i] = math.sqrt((xs[i] - cx) ^ 2 + (ys[i] - cy) ^ 2) end
+  end
+  local sorted = {}
+  for i = 1, #keys do sorted[i] = keys[i] end
+  table.sort(sorted)
+  local starts = {}
+  for _, v in ipairs(sorted) do
+    if #starts == 0 or v - starts[#starts] > POS_TOL then starts[#starts + 1] = v end
+  end
+  local mine = keys[my_index]
+  local level = 0
+  for j, v in ipairs(starts) do
+    if v <= mine + 1e-9 then level = j - 1 end
+  end
+  local last = #starts - 1
+  if rev and kind >= 6 then level = last - level end
+  return level, last
+end
+
+-- v1.43: 順番は「並べ方 order」と「逆順 reverse」。位置で決める並べ方（4 以上）は位置を読めない（直接追加など）ときレイヤー順（逆順なし）にする。
+-- 逆順は、レイヤー順・中央から・指定では段を反転（pos → span − pos）、位置で決める並べ方は position_rank が扱う。ランダムでは効かない
+local rev = flag(reverse)
+local eff_order = order
+local no_position = false
+if eff_order >= 4 and my_index == nil then
+  eff_order = 0
+  no_position = true      -- v1.42 までと同じく、位置を読めないときの 左右・上下の位置は 逆順に関わらずレイヤー順（逆順なし）
+end
+local pos, span
+local mid = (n - 1) / 2
+if eff_order >= 4 then
+  pos, span = position_rank(eff_order, rev)
+elseif eff_order == 1 then
+  pos, span = abs(m - 1 - mid), mid
+elseif eff_order == 2 then
+  -- frame に番号を渡して時間で変わらないようにする。種の符号の意味は obj.rand のとおり
+  pos, span = obj.rand(0, 10000, floor(seed), m) / 10000 * (n - 1), n - 1
+elseif eff_order == 3 then
+  local rank, steps = parse_order(custom_order)
+  -- 書かれなかった単位は、書いた順番の後に番号の小さい順で続く
+  local rest = {}
+  for _, num_i in ipairs(unit_nums) do
+    if rank[num_i] == nil then rest[#rest + 1] = num_i end
+  end
+  if rank[m] ~= nil then
+    pos = rank[m]
+  else
+    pos = steps
+    for i, v in ipairs(rest) do
+      if v == m then pos = steps + i - 1 break end
+    end
+  end
+  span = max(steps + #rest - 1, 0)
+else
+  pos, span = m - 1, n - 1
+end
+if rev and not no_position and eff_order <= 3 and eff_order ~= 2 then
+  pos = span - pos
+end
+
+-- 配り方（v1.30。AE の Lazy に当たる）: 順番の位置 0〜1 を、(0,0)-(x1,y1)-(x2,y2)-(1,1) のベジェで写す。
+-- 等間隔 では使わない。x は 0〜1 に収める（時間の成分が単調になるように）
+local function dist_curve(u)
+  local b = dist_bezier
+  if type(b) ~= "table" then return u end
+  local x1 = math.min(math.max(tonumber(b[1]) or 0.42, 0), 1)
+  local y1 = tonumber(b[2]) or 0
+  local x2 = math.min(math.max(tonumber(b[3]) or 0.58, 0), 1)
+  local y2 = tonumber(b[4]) or 1
+  local lo, hi, s = 0, 1, u
+  for _ = 1, 40 do
+    local w = 1 - s
+    local x = 3 * w * w * s * x1 + 3 * w * s * s * x2 + s * s * s
+    if x < u then lo = s else hi = s end
+    s = (lo + hi) * 0.5
+  end
+  local w = 1 - s
+  return 3 * w * w * s * y1 + 3 * w * s * s * y2 + s * s * s
+end
+-- 位置 p（lo〜hi の範囲）を配り方で写す
+local function distribute(p, lo, hi)
+  if dist_mode ~= 1 or not (hi > lo) then return p end
+  local u = math.min(math.max((p - lo) / (hi - lo), 0), 1)
+  return lo + (hi - lo) * dist_curve(u)
+end
+local rank = floor(pos + 0.5) + 1
+pos = distribute(pos, 0, span)
+
+if spread > 0 then
+  pos = pos + obj.rand(0, 10000, floor(seed), m + 100000) / 10000 * spread / 100
+end
+
+-- v1.42: 時間ブレ（個別遅延_H の時間ブレ・時間ブレ周期と同じ作り）。順番の位置へ ±時間ブレ/10 段の揺れを足す。
+-- 揺れは、周期（100＝1 秒）ごとの乱数 4 点を obj.interpolation でなめらかにつないだ値。周期 0 は毎フレーム違う乱数。
+-- 単位ごとに違う値にするため、乱数のフレーム引数に単位の番号 m を混ぜる（種の符号に依らない）。種はシード（切り捨て）
+if shake_amt > 0 then
+  local sd = floor(seed)
+  local function sr(k) return obj.rand(-1000000, 1000000, sd, 200000 * m + k) / 1000000 end
+  local fps_s = obj.framerate
+  local at = obj.frame / fps_s
+  local wob
+  if interval == 0 then
+    wob = sr(floor(obj.frame))
+  else
+    local t = at * 100 / interval
+    local p = floor(t)
+    t = t - p
+    wob = obj.interpolation(t, sr(p), sr(p + 1), sr(p + 2), sr(p + 3))
+  end
+  pos = pos + wob * (shake_amt / 10)
+end
+
+local step = delay / 1000
+if delay_mode == 1 then
+  step = (span > 0) and delay / 1000 / span or 0
+end
+local d = pos * step
+do
+  -- 番号の i 番目には秒数の i 番目を組にする。秒数が足りない番号は最後の秒数を使う
+  -- 秒数（signed=true）だけ負の値（マイナス記号。全角の－・−も可）を読む。番号は正の数だけ
+  local function parse_nums(s, signed)
+    -- 欄は --string@ なので文字列で届く。保存済みの旧い値が数（0 や 2.4）で届いたときも、1 つの数として読む
+    if type(s) == "number" then
+      if s ~= s then return {} end
+      return { signed and s or math.abs(s) }
+    end
+    s = tostring(s or "")
+    s = s:gsub("，", ","):gsub("、", ","):gsub("　", " "):gsub("．", ".")
+    if signed then s = s:gsub("－", "-"):gsub("−", "-") end
+    for dgt = 0, 9 do
+      s = s:gsub(string.char(0xEF, 0xBC, 0x90 + dgt), tostring(dgt))
+    end
+    local list = {}
+    for numtxt in s:gmatch(signed and "%-?%d+%.?%d*" or "%d+%.?%d*") do list[#list + 1] = tonumber(numtxt) end
+    return list
+  end
+  local secs = parse_nums(extra_sec, true)
+  for i, v in ipairs(parse_nums(extra_at)) do
+    if v > 0 and rank >= v then d = d + (secs[i] or secs[#secs] or 0) end
+  end
+end
+
+-- 時刻はグループ制御の基準（グループ制御に追加した効果では obj.frame・obj.frame_s がグループ制御のもの）
+local fps = obj.framerate
+local now = obj.frame / fps
+local t_end = max(0, (obj.frame_e - obj.frame_s) / fps)
+local past = min(max(now - d, 0), t_end)
+
+-- 最後の中間点の時刻（先頭からの秒）。中間点が無い・分からなければ nil。
+-- グループ制御では upto（先頭からのフレーム）より後にある中間点は探さず nil を返す
+local function last_key_time(upto)
+  if single then
+    local sections = tonumber((obj.getoption("section_num")))
+    if sections == nil or sections < 2 then return nil end
+    return tonumber((gv("time", 0, sections - 1)))
+  end
+  -- グループ制御は標準描画を持たないので obj.getvalue("layerN.time", 0, k) が値を返さず、
+  -- obj.getvalue("time", 0, k) は配下の時刻になる。区間の数は obj.getoption("section_num") が
+  -- グループ制御のものを返す（実機 2026-10-10、検証 GDL-17）。
+  -- そこで、最後の中間点を基準に読んだ値（obj.getvalue(レイヤー, 効果, 項目, 時刻, 区間)）と、
+  -- 先頭からの時刻で読んだ値が前後 2 フレームまでそろうフレームを、先頭から upto まで探す
+  local sections = tonumber((obj.getoption("section_num")))
+  if sections == nil or sections < 2 then return nil end
+  local k = sections - 1
+  local nf = obj.frame_e - obj.frame_s
+  local OFFS = {0, -1, 1, -2, 2}
+  local function same(a, b) return abs(a - b) <= 1e-4 + 1e-6 * abs(b) end
+  local moving, still = {}, {}
+  local function add(eff, item)
+    local r = {}
+    for i, j in ipairs(OFFS) do
+      local v = tonumber((gv(g, eff, item, j / fps, k)))
+      if v == nil then return end
+      r[i] = v
+    end
+    local p = { eff = eff, item = item, r = r }
+    for i = 2, #r do
+      if not same(r[i], r[1]) then moving[#moving + 1] = p return end
+    end
+    still[#still + 1] = p
+  end
+  for _, item in ipairs({"X", "Y", "Z", "X軸回転", "Y軸回転", "Z軸回転", "拡大率"}) do add("グループ制御", item) end
+  for _, e in ipairs({{"座標", {"X", "Y", "Z"}}, {"回転", {"X", "Y", "Z"}},
+                      {"拡大率", {"拡大率", "X", "Y", "Z"}}, {"透明度", {"透明度"}}}) do
+    for i = 0, 15 do
+      local ename = e[1] .. ":" .. i
+      if gv(g, ename, e[2][1]) == nil then
+        if i == 0 and gv(g, e[1], e[2][1]) ~= nil then ename = e[1] else break end
+      end
+      for _, item in ipairs(e[2]) do add(ename, item) end
+      if ename == e[1] then break end
+    end
+  end
+  -- 中間点の前後で何も動いていなければ、どのフレームが中間点か決められないので消さない
+  if #moving == 0 then return nil end
+  for _, p in ipairs(still) do moving[#moving + 1] = p end
+  local last_f = min(floor(upto or nf), nf - 1)
+  for F = 1, last_f do
+    local ok = true
+    for _, p in ipairs(moving) do
+      for i, j in ipairs(OFFS) do
+        local v = tonumber((gv(g, p.eff, p.item, (F + j) / fps)))
+        if v == nil or not same(v, p.r[i]) then ok = false break end
+      end
+      if not ok then break end
+    end
+    if ok then return F / fps end
+  end
+  return nil
+end
+
+local function diag_line(extra)
+  local u = {}
+  for i, v in ipairs(units) do u[i] = v.layer .. ((v.from ~= v.to) and ("-" .. v.to) or "") end
+  print("@warn", string.format(
+    "[GDL] %s layer=%d g=%d m=%d n=%d units=%s pos=%.4f d=%.4f now=%.4f past=%.4f frame=%d fs=%d fe=%d "
+      .. "gvx=%s gvy=%s rp=%s rn=%s lk=%s sn=%s %s",
+    single and "single" or "group", obj.layer, g, m, n, table.concat(u, ","), pos, d, now, past,
+    obj.frame, obj.frame_s, obj.frame_e, tostring(gv("x")), tostring(gv("y")),
+    tostring(obj.rand(0, 10000, 7, 0)), tostring(obj.rand(0, 10000, -7, 0)),
+    tostring(last_key_time()), tostring((obj.getoption("section_num"))), extra or ""))
+end
+
+-- 遅れた時刻が最後の中間点に届いたら消す（その先は終点まで動かない）
+if flag(hide_last) then
+  local tk = last_key_time((now - d) * fps + 1e-6)
+  if tk ~= nil and now - d >= tk - 1e-6 then
+    obj.alpha = 0
+    if flag(diag) then diag_line("hidden") end
+    return
+  end
+end
+
+if past == now then
+  if flag(diag) then diag_line("skip") end
+  return
+end
+
+-- ------------------------------------------------------------------ 効果の値を読む
+
+-- 効果の n 番目の名前。":0" が通らない本体でも 1 個目は素の名前で読む
+local function effect_values(name, items, defaults, t)
+  local out = {}
+  for i = 0, 15 do
+    local ename = name .. ":" .. i
+    local first = gv(g, ename, items[1], t)
+    if first == nil and i == 0 then
+      ename = name
+      first = gv(g, ename, items[1], t)
+      if first == nil then break end
+      local vals = {num(first, defaults[1])}
+      for j = 2, #items do vals[j] = num(gv(g, ename, items[j], t), defaults[j]) end
+      out[1] = vals
+      break
+    end
+    if first == nil then break end
+    local vals = {num(first, defaults[1])}
+    for j = 2, #items do vals[j] = num(gv(g, ename, items[j], t), defaults[j]) end
+    out[#out + 1] = vals
+  end
+  return out
+end
+
+-- 足し算の効果: 値の差（d 秒前 − 今）を足し合わせる
+local function effect_delta(name, items)
+  local zero = {}
+  for j = 1, #items do zero[j] = 0 end
+  local a = effect_values(name, items, zero, now)
+  local b = effect_values(name, items, zero, past)
+  local s = {0, 0, 0}
+  for i = 1, min(#a, #b) do
+    for j = 1, #items do s[j] = s[j] + (b[i][j] - a[i][j]) end
+  end
+  return s, #a
+end
+
+local XYZ = {"X", "Y", "Z"}
+local n_coord, n_rot, n_scale, n_alpha = 0, 0, 0, 0
+local dco = {0, 0, 0}
+
+if flag(do_coord) then
+  dco, n_coord = effect_delta("座標", XYZ)
+  obj.ox = obj.ox + dco[1]
+  obj.oy = obj.oy + dco[2]
+  obj.oz = obj.oz + dco[3]
+end
+
+if flag(do_rot) then
+  local drot
+  drot, n_rot = effect_delta("回転", XYZ)
+  obj.rx = obj.rx + drot[1]
+  obj.ry = obj.ry + drot[2]
+  obj.rz = obj.rz + drot[3]
+end
+
+-- 掛け算の効果: 今の倍率で割って d 秒前の倍率を掛ける。今が 0 なら、掛ける前を 1 とみなす
+local function rescale(cur, f_now, f_past)
+  if f_now ~= 0 then return cur * f_past / f_now end
+  return f_past
+end
+
+if flag(do_scale) then
+  local items = {"拡大率", "X", "Y", "Z"}
+  local defs = {100, 100, 100, 100}
+  local a = effect_values("拡大率", items, defs, now)
+  local b = effect_values("拡大率", items, defs, past)
+  n_scale = #a
+  if n_scale > 0 then
+    local fn = {1, 1, 1}
+    local fp = {1, 1, 1}
+    for i = 1, min(#a, #b) do
+      for j = 1, 3 do
+        fn[j] = fn[j] * a[i][1] / 100 * a[i][j + 1] / 100
+        fp[j] = fp[j] * b[i][1] / 100 * b[i][j + 1] / 100
+      end
+    end
+    obj.sx = rescale(obj.sx, fn[1], fp[1])
+    obj.sy = rescale(obj.sy, fn[2], fp[2])
+    obj.sz = rescale(obj.sz, fn[3], fp[3])
+  end
+end
+
+if flag(do_alpha) then
+  local a = effect_values("透明度", {"透明度"}, {0}, now)
+  local b = effect_values("透明度", {"透明度"}, {0}, past)
+  n_alpha = #a
+  if n_alpha > 0 then
+    local fn, fp = 1, 1
+    for i = 1, min(#a, #b) do
+      fn = fn * min(max(1 - a[i][1] / 100, 0), 1)
+      fp = fp * min(max(1 - b[i][1] / 100, 0), 1)
+    end
+    obj.alpha = rescale(obj.alpha, fn, fp)
+  end
+end
+
+-- ------------------------------------------------------------------ 標準描画（直接追加したとき）
+
+-- @DelayMove.anm2 の Delay個別 と同じく、標準描画の値を d 秒前の値に置き換える。
+-- 座標・回転は差を足し、拡大率・不透明度は比を掛ける（本体が標準描画の値を後から掛けるため）
+if single then
+  local function sv(key, t, def) return num(gv(key, t), def) end
+  if flag(do_coord) then
+    obj.ox = obj.ox + sv("x", past, 0) - sv("x", now, 0)
+    obj.oy = obj.oy + sv("y", past, 0) - sv("y", now, 0)
+    obj.oz = obj.oz + sv("z", past, 0) - sv("z", now, 0)
+  end
+  if flag(do_rot) then
+    obj.rx = obj.rx + sv("rx", past, 0) - sv("rx", now, 0)
+    obj.ry = obj.ry + sv("ry", past, 0) - sv("ry", now, 0)
+    obj.rz = obj.rz + sv("rz", past, 0) - sv("rz", now, 0)
+  end
+  if flag(do_scale) then
+    obj.sx = rescale(obj.sx, sv("sx", now, 1), sv("sx", past, 1))
+    obj.sy = rescale(obj.sy, sv("sy", now, 1), sv("sy", past, 1))
+    obj.sz = rescale(obj.sz, sv("sz", now, 1), sv("sz", past, 1))
+  end
+  if flag(do_alpha) then
+    obj.alpha = rescale(obj.alpha, sv("alpha", now, 1), sv("alpha", past, 1))
+  end
+end
+
+-- ------------------------------------------------------------------ グループ制御自身
+
+-- 回転行列 Rx・Ry・Rz（ベクトルには Rz→Ry→Rx の順に掛かる。Basic_S.lua の angle_euler_apply と同じ）
+local function rot_matrix(ax, ay, az)
+  local a, b, c = rad(ax), rad(ay), rad(az)
+  local ca, sa, cb, sb, cc, sc = cos(a), sin(a), cos(b), sin(b), cos(c), sin(c)
+  return {
+    {cb * cc, -cb * sc, sb},
+    {ca * sc + sa * sb * cc, ca * cc - sa * sb * sc, -sa * cb},
+    {sa * sc - ca * sb * cc, sa * cc + ca * sb * sc, ca * cb},
+  }
+end
+
+local function mat_mul(p, q)
+  local r = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}}
+  for i = 1, 3 do
+    for j = 1, 3 do
+      r[i][j] = p[i][1] * q[1][j] + p[i][2] * q[2][j] + p[i][3] * q[3][j]
+    end
+  end
+  return r
+end
+
+local function mat_t(p)
+  return {
+    {p[1][1], p[2][1], p[3][1]},
+    {p[1][2], p[2][2], p[3][2]},
+    {p[1][3], p[2][3], p[3][3]},
+  }
+end
+
+local function apply(mt, x, y, z)
+  return mt[1][1] * x + mt[1][2] * y + mt[1][3] * z,
+         mt[2][1] * x + mt[2][2] * y + mt[2][3] * z,
+         mt[3][1] * x + mt[3][2] * y + mt[3][3] * z
+end
+
+-- ref に最も近い表し方へ 360 度単位で寄せる
+local function near(x, ref)
+  return x + 360 * floor((ref - x) / 360 + 0.5)
+end
+
+-- 回転行列から Rx・Ry・Rz の角度（度）へ戻す。2 通りの解のうち ref に近い方を返す
+local function to_euler(mt, rx0, ry0, rz0)
+  local sb = max(-1, min(1, mt[1][3]))
+  local b = math.asin(sb)
+  local a, c
+  if abs(sb) < 0.9999999 then
+    a = math.atan2(-mt[2][3], mt[3][3])
+    c = math.atan2(-mt[1][2], mt[1][1])
+  else
+    -- ジンバルロック。Z を 0 に固定して X にまとめる
+    a = math.atan2(mt[3][2], mt[2][2])
+    c = 0
+  end
+  a, b, c = deg(a), deg(b), deg(c)
+  local x1, y1, z1 = near(a, rx0), near(b, ry0), near(c, rz0)
+  local x2, y2, z2 = near(a + 180, rx0), near(180 - b, ry0), near(c + 180, rz0)
+  local e1 = abs(x1 - rx0) + abs(y1 - ry0) + abs(z1 - rz0)
+  local e2 = abs(x2 - rx0) + abs(y2 - ry0) + abs(z2 - rz0)
+  if e2 < e1 then return x2, y2, z2 end
+  return x1, y1, z1
+end
+
+local moved_group = false
+if flag(do_group) and not single then
+  local function gget(item, t, def) return num(gv(g, "グループ制御", item, t), def) end
+  local tx0, ty0, tz0 = gget("X", now, 0), gget("Y", now, 0), gget("Z", now, 0)
+  local tx1, ty1, tz1 = gget("X", past, 0), gget("Y", past, 0), gget("Z", past, 0)
+  local s0, s1 = gget("拡大率", now, 100) / 100, gget("拡大率", past, 100) / 100
+  local ax0, ay0, az0 = gget("X軸回転", now, 0), gget("Y軸回転", now, 0), gget("Z軸回転", now, 0)
+  local ax1, ay1, az1 = gget("X軸回転", past, 0), gget("Y軸回転", past, 0), gget("Z軸回転", past, 0)
+  local same_rot = (ax0 == ax1 and ay0 == ay1 and az0 == az1)
+  local changed = not (tx0 == tx1 and ty0 == ty1 and tz0 == tz1 and s0 == s1 and same_rot)
+  -- 今の拡大率が 0 だと戻せない（見えてもいない）
+  if changed and s0 ~= 0 then
+    moved_group = true
+    local r0, r1 = rot_matrix(ax0, ay0, az0), rot_matrix(ax1, ay1, az1)
+    local r0t = mat_t(r0)
+
+    -- 局所位置（グループ制御の変換の前）＝ 配下の標準描画 ＋ ここまでの効果が動かした分
+    local px = num(gv("x"), 0) + obj.ox
+    local py = num(gv("y"), 0) + obj.oy
+    local pz = num(gv("z"), 0) + obj.oz
+
+    -- d 秒前の変換で見える位置
+    local wx, wy, wz = apply(r1, s1 * px, s1 * py, s1 * pz)
+    wx, wy, wz = wx + tx1, wy + ty1, wz + tz1
+    -- 今の変換で同じ位置に見える局所位置
+    local qx, qy, qz = apply(r0t, wx - tx0, wy - ty0, wz - tz0)
+    qx, qy, qz = qx / s0, qy / s0, qz / s0
+    obj.ox = obj.ox + (qx - px)
+    obj.oy = obj.oy + (qy - py)
+    obj.oz = obj.oz + (qz - pz)
+
+    -- 向き: 今のグループの回転 × 新しい向き = d 秒前のグループの回転 × 今の向き
+    if not same_rot then
+      local bx, by, bz = num(gv("rx"), 0), num(gv("ry"), 0), num(gv("rz"), 0)
+      local ox, oy, oz = bx + obj.rx, by + obj.ry, bz + obj.rz
+      local mt = mat_mul(r0t, mat_mul(r1, rot_matrix(ox, oy, oz)))
+      local nx, ny, nz = to_euler(mt, ox, oy, oz)
+      obj.rx = nx - bx
+      obj.ry = ny - by
+      obj.rz = nz - bz
+    end
+
+    -- 大きさ: グループの拡大率の比を掛ける
+    local r = s1 / s0
+    obj.sx = obj.sx * r
+    obj.sy = obj.sy * r
+    obj.sz = obj.sz * r
+  end
+end
+
+if flag(diag) then
+  diag_line(string.format("coord=%d dco=%.3f,%.3f,%.3f rot=%d scale=%d alpha=%d group=%s",
+    n_coord, dco[1], dco[2], dco[3], n_rot, n_scale, n_alpha, tostring(moved_group)))
+end

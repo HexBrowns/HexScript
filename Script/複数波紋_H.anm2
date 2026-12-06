@@ -1,0 +1,213 @@
+-- HexBrowns Non-Commercial License 1.0
+--
+-- Copyright (c) 2026 HexBrowns
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy of this
+-- software and associated documentation files (the "Software"), to use, copy, modify,
+-- merge, publish and distribute the Software, as long as the Software and modified
+-- versions of it are not commercialized.
+--
+-- Commercializing means selling the Software or a modified version of it, or bundling
+-- it with a paid product or service.
+--
+-- Using the Software to produce videos, images and other works is permitted, including
+-- works for which the user receives payment or revenue.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+-- INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+-- PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+-- HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-- OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+-- SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--information:複数波紋_H v0.12.0 by HexBrowns
+--label:HexScript
+--filter
+
+--group:出現
+--track@count:波紋の数,1,32,6,1
+--track@interval:時間差(フレーム),-300,300,8,0.1
+--track@start:開始のずれ(フレーム),-300,300,0,0.1
+--track@jitter:時間差のばらつき(フレーム),0,300,0,0.1
+--track@period:繰り返し(フレーム),0,2000,0,1,1回だけ
+--group
+
+--group:場所
+--select@layout:配置=0,ランダム=0,範囲の左上から右下へ順に=1
+--track@area_x:範囲の中心X,-4000,4000,0,0.1
+--track@area_y:範囲の中心Y,-4000,4000,0,0.1
+--track@area_w:範囲の幅,0,8000,800,1
+--track@area_h:範囲の高さ,0,8000,450,1
+--track@seed:シード,0,10000,0,1
+--group
+
+--group:波
+--track@speed:広がる速さ(px/秒),10,4000,300,0.1
+--track@speed_var:速さのばらつき(%),0,90,0,0.1
+--track@wavelen:波長,4,1000,40,0.1
+--track@nwaves:波の数,0.5,10,1.5,0.1
+--track@amp:ゆがみの大きさ,0,200,10,0.1
+--track@decay:弱まる距離,10,10000,400,0.1
+--track@wl_var:波長のばらつき(%),0,90,0,0.1
+--track@amp_var:ゆがみのばらつき(%),0,90,0,0.1
+--track@hl:ハイライト,0,100,15,0.1
+--group
+--group:出力補正,false
+--select@ovf_mode:色オーバーフロー修正=1,なし=0,足切り頭打ち=1,色差縮小(標準)=2,色差縮小(改)=3
+--group
+
+--[[
+同じ波紋を、場所と出る時刻をずらして複数出す。画像（フィルタオブジェクトなら画面全体）を、波紋のリングのところだけ放射状にゆがめる。
+
+- 波紋 i は、時間差 x i（＋ばらつき）フレーム目から、中心から広がる速さで輪を広げる。輪は 波の数 x 波長 の幅で、先頭がなだらかに立ち上がる
+- 時間差を負にすると逆順（最後の波紋が最初に出る）。開始のずれは全体の開始を前後にずらす（負にすると、最初のフレームから波紋が広がっている）
+- 波長・ゆがみのばらつき: 波紋ごとの値の違い（シードで決まる）
+- 場所: ランダム（範囲の中から選ぶ。シードで決まる）か、範囲の左上から右下へ順に並べる
+- 繰り返し: 0 で 1 回だけ。0 より大きいと、波紋ごとにその間隔で出直す（ランダムのときは出直すたびに場所を選び直す）
+- ゆがみ: 画像を p - 変位 から読む。変位 = 大きさ x リングの形 x 弱まりの係数（exp(-広がった距離 / 弱まる距離)）の放射方向
+- ハイライト: リングの傾きから斜めの光の反射を足す（0 で無し）
+
+オブジェクトの大きさと変数は変えない（フィルタオブジェクトでも使える）。画像の外へはゆがみを広げない（端の色で埋める）。
+]]
+
+--[[pixelshader@ps_ovf_mr:
+// 色オーバーフロー修正。乗算済みの色を 0 <= rgb <= a <= 1 に収める。
+// 正本: オープングロー_H の OG_Final 末尾の同じ式。直すときは同じ式を持つスクリプトを同時に直す。
+Texture2D src : register(t0);
+cbuffer constant0 : register(b0) {
+    float mode;
+};
+// 色差縮小: 輝度 L を保ったまま、色と L の差を縮めてはみ出しを消す
+float3 ovf_shrink(float3 rgb, float a, bool wide) {
+    float3 res = float3(0.0, 0.0, 0.0);
+    float L = dot(float3(0.30, 0.59, 0.11), rgb);
+    if (L >= a) {
+        res = float3(a, a, a);
+    } else if (L > 0.0) {
+        float n = min(min(rgb.r, rgb.g), min(rgb.b, 0.0));
+        float x = max(max(rgb.r, rgb.g), max(rgb.b, a));
+        float sn = L / (L - n);
+        float sx = (a - L) / (x - L);
+        float k = wide ? min(sn, sx) : sn * sx;
+        res = L + (rgb - L) * k;
+    }
+    return res;
+}
+float4 ps_ovf_mr(float4 pos : SV_Position) : SV_Target {
+    float4 c = src.Load(int3(pos.xy, 0));
+    float a = saturate(max(max(c.r, c.g), max(c.b, c.a)));
+    float3 rgb = c.rgb;
+    if (mode < 1.5) {
+        rgb = clamp(rgb, 0.0, a);
+    } else {
+        rgb = ovf_shrink(rgb, a, mode > 2.5);
+    }
+    return float4(rgb, a);
+}
+]]
+--[[pixelshader@ps_multi_ripple_h:
+cbuffer P : register(b0) {
+    float2 size;        // 0-1   大きさ（px）
+    float2 acenter;     // 2-3   範囲の中心（バッファの px）
+    float2 awh;         // 4-5   範囲の幅と高さ（px）
+    float count;        // 6     波紋の数
+    float interval;     // 7     時間差（秒）
+    float jitter;       // 8     時間差のばらつき（秒）
+    float period;       // 9     繰り返し（秒。0 で 1 回）
+    float seed;         // 10    シード
+    float tnow;         // 11    時刻（秒）
+    float speed;        // 12    広がる速さ（px/秒）
+    float speed_var;    // 13    速さのばらつき（0..0.9）
+    float wl;           // 14    波長（px）
+    float nwaves;       // 15    波の数
+    float amp;          // 16    ゆがみの大きさ（px）
+    float decay;        // 17    弱まる距離（px）
+    float hl;           // 18    ハイライト（0..1）
+    float layout;       // 19    0 ランダム / 1 左上から右下へ順に
+    float toff;         // 20    全体の開始のずれ（秒。時間差が負のときの逆順の分を含む）
+    float wl_var;       // 21    波長のばらつき（0..0.9）
+    float amp_var;      // 22    ゆがみのばらつき（0..0.9）
+};
+Texture2D src : register(t0);
+SamplerState smp : register(s0);
+
+float hash1(float n) {
+    return frac(sin(n * 12.9898 + seed * 78.233) * 43758.5453);
+}
+
+// リングの形（u = 先頭からの距離 / 波長）。u < 0 と u > nw は 0
+float ringf(float u, float nw) {
+    return saturate(u) * saturate(1.0 - u / nw) * sin(6.2831853 * u);
+}
+
+float4 ps_multi_ripple_h(float4 pos : SV_Position) : SV_Target {
+    float2 p = pos.xy;
+    float2 disp = float2(0.0, 0.0);
+    float2 gr = float2(0.0, 0.0);
+    [loop] for (float i = 0.0; i < count; i += 1.0) {
+        float tt = tnow - (i * interval + jitter * hash1(i * 7.0 + 1.0) + toff);
+        float cyc = 0.0;
+        if (period > 0.0) {
+            cyc = floor(max(tt, 0.0) / period);
+            tt = tt - cyc * period;
+        }
+        float id = i + cyc * 61.0;
+        float ft = i / max(count - 1.0, 1.0);
+        float2 rnd = float2(hash1(id * 7.0 + 2.0), hash1(id * 7.0 + 3.0));
+        float2 line_t = float2(ft, ft);
+        float2 rc = acenter + awh * (((layout > 0.5) ? line_t : rnd) - float2(0.5, 0.5));
+        float sp = speed * (1.0 + speed_var * (2.0 * hash1(id * 7.0 + 4.0) - 1.0));
+        float wli = wl * (1.0 + wl_var * (2.0 * hash1(id * 7.0 + 5.0) - 1.0));
+        float ampi = amp * (1.0 + amp_var * (2.0 * hash1(id * 7.0 + 6.0) - 1.0));
+        float2 d = p - rc;
+        float r = length(d);
+        float2 dir = d / max(r, 1e-3);
+        float front = sp * max(tt, 0.0);
+        float u = (front - r) / wli;
+        float fade = exp(-front / decay);
+        disp += dir * (ampi * fade * ringf(u, nwaves));
+        float dfdr = ringf(u - 0.5 / wli, nwaves) - ringf(u + 0.5 / wli, nwaves);
+        gr += dir * (ampi * fade * dfdr);
+    }
+    float4 img = src.SampleLevel(smp, (p - disp) / size, 0);
+    float3 n = normalize(float3(-gr.x, -gr.y, 1.0));
+    float3 l = float3(0.34641, -0.34641, 0.8728716);
+    float3 rr = 2.0 * dot(n, l) * n - l;
+    // 平らなところ（傾き 0）の反射は引いて、リングの傾きの分だけを足す
+    float h = max(pow(saturate(rr.z), 40.0) - 0.004345, 0.0) * hl;
+    return float4(img.rgb + float3(h, h, h) * img.a, img.a);
+}
+]]
+
+local function num(v, d)
+  v = tonumber(v)
+  if v == nil or v ~= v then return d end
+  return v
+end
+
+local W, H = obj.w, obj.h
+if W <= 0 or H <= 0 then return end
+
+local fps = obj.framerate
+if not fps or fps <= 0 then fps = 30 end
+
+local cnt = math.min(math.max(math.floor(num(count, 6) + 0.5), 1), 32)
+local itv = num(interval, 8) / fps
+-- 時間差が負のときは、最後の波紋が時刻 0（開始のずれの分だけ後）に出るようそろえる
+local toff = num(start, 0) / fps - math.min(0, itv * (cnt - 1))
+
+obj.pixelshader("ps_multi_ripple_h", "object", {"object"}, {
+  W, H, W / 2 + num(area_x, 0), H / 2 + num(area_y, 0),
+  math.max(num(area_w, 800), 0), math.max(num(area_h, 450), 0),
+  cnt,
+  itv, math.max(num(jitter, 0), 0) / fps, math.max(num(period, 0), 0) / fps,
+  math.floor(num(seed, 0) + 0.5), obj.time,
+  math.max(num(speed, 300), 1), math.min(math.max(num(speed_var, 0), 0), 90) / 100,
+  math.max(num(wavelen, 40), 1), math.max(num(nwaves, 1.5), 0.5), math.max(num(amp, 10), 0), math.max(num(decay, 400), 1),
+  math.min(math.max(num(hl, 15), 0), 100) / 100, math.floor(num(layout, 0) + 0.5),
+  toff, math.min(math.max(num(wl_var, 0), 0), 90) / 100, math.min(math.max(num(amp_var, 0), 0), 90) / 100,
+}, "copy", "clamp")
+-- 色オーバーフロー修正: 乗算済みの色がアルファを超えた画素を直す。後ろに重ねるフィルタで色が破綻するのを防ぐ
+if ovf_mode > 0 then
+  obj.pixelshader("ps_ovf_mr", "object", "object", { ovf_mode })
+end

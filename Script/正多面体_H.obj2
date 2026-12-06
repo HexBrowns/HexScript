@@ -1,0 +1,461 @@
+-- HexBrowns Non-Commercial License 1.0
+--
+-- Copyright (c) 2026 HexBrowns
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy of this
+-- software and associated documentation files (the "Software"), to use, copy, modify,
+-- merge, publish and distribute the Software, as long as the Software and modified
+-- versions of it are not commercialized.
+--
+-- Commercializing means selling the Software or a modified version of it, or bundling
+-- it with a paid product or service.
+--
+-- Using the Software to produce videos, images and other works is permitted, including
+-- works for which the user receives payment or revenue.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+-- INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+-- PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+-- HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-- OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+-- SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--information:正多面体_H v1.20.1 by HexBrowns
+--label:HexScript
+--object
+--group:形
+--select@kind:種類=1,正四面体=0,正六面体=1,正八面体=2,正十二面体=3,正二十面体=4
+--track@size:大きさ,1,8000,300,0.1
+--group
+--group:面
+--select@src:面の素材=0,単色=0,同じ画像=1,画像を分割=2,フォルダ=3,レイヤー=4
+--color@face_col:面の色,nil
+-- 面の色の未指定は青（0x4f8fd0）
+--track@hue_step:色相のずらし,0,360,0,0.1
+--select@hue_space:色空間=3,HSV=3,LCh=6,Oklch=7
+--file@img:画像
+--track@tile_x:横の数,1,20,4,1
+--track@tile_y:縦の数,1,20,5,1
+--folder@dir:画像フォルダ
+--track@layer0:最初のレイヤー,1,999,1,1
+--select@fit:貼り方=0,切り抜く=0,全体を入れる=1
+--track@img_rot:画像の回転,-360,360,0,0.01
+--select@interp:補間=0,補間あり=0,補間なし=1
+--group
+--group:線
+--track@edge_w:辺の太さ,0,200,0,0.1
+--color@edge_col:辺の色,0xffffff
+--group
+--group:補助
+--check@show_no:面の番号を表示,0
+--check@cull:裏の面を描かない,1
+--group
+--hide@face_col:src>0
+--hide@hue_step:src>0
+--hide@hue_space:src>0
+--hide@img:src==0
+--hide@img:src>2
+--hide@tile_x:src~=2
+--hide@tile_y:src~=2
+--hide@dir:src~=3
+--hide@layer0:src~=4
+--hide@fit:src==0
+--hide@img_rot:src==0
+--hide@interp:src==0
+
+-- 正多面体_H: 正四・六・八・十二・二十面体を、面ごとに別の画像（または色）を貼って描く。
+-- 回転は標準描画の X・Y・Z 軸回転、立体の見え方はカメラ制御に任せる（obj.drawpoly でフレームバッファへ描く）。
+-- 仕様: AI/specifications/20261009_正多面体_H_spec.md。検証器: AI/scripts/正多面体_H/verify_polyhedron.py
+--
+-- 座標は AviUtl2 のまま（X 右・Y 下・Z 奥）。面は外から見て時計回りに並べる（obj.drawpoly は「頂点 0 から時計回りの面が表面」。
+-- lua.txt の頂点リストの例 (0,0)→(100,0)→(100,100)→(0,100) が画面で時計回り）。
+-- 正多面体は凸なので、裏の面を描かなければ並べ替え無しで前後が正しい。
+--
+-- 版の履歴
+--   v1.00 初版
+--   v1.10（2026-10-13）色相のずらしに「色空間」（HSV / LCh / Oklch。既定は HSV で v1.00 と同じ）を足した。
+--         仕様: AI/specifications/20261013_色空間拡張_spec.md。検証器: AI/scripts/正多面体_H/verify_colorspace_ext.py
+--   v1.11（2026-10-13）面の素材=レイヤーで、自分のレイヤーを読まない（その面は色で塗る）。強化デバッグ edg_1 の EDG-5369
+--   v1.20（2026-10-15）面の画像の「補間」を足した。補間あり（既定）は v1.11 と同じ（切り抜く "clamp"・全体を入れる "clip"）。
+--         補間なしは obj.setoption("sampler", "dot") で画素を補間せずに拾う。"dot" は画像の外を透明として読む（lua.txt の
+--         「サンプラーモード」）ので、切り抜く・画像を分割では uv を画像（分割なら 1 マス）の端の画素の内側へ 1/32 px 寄せ、
+--         丸めで外（分割なら隣のマス）を読まないようにする。面を描き終えたらサンプラーを戻す。
+--         検証器: AI/scripts/正多面体_H/verify_polyhedron.py の 9、検証の節 MDP
+
+local obj, math = obj, math
+local sqrt, abs, atan2 = math.sqrt, math.abs, math.atan2
+
+local G = _POLYHEDRON_H or { shapes = {}, warned = {} }
+_POLYHEDRON_H = G
+local function warn_once(key, msg)
+  if not G.warned[key] then
+    G.warned[key] = true
+    print("@warn", "[正多面体_H] " .. msg)
+  end
+end
+
+local function sub(a, b) return { a[1] - b[1], a[2] - b[2], a[3] - b[3] } end
+local function dot(a, b) return a[1] * b[1] + a[2] * b[2] + a[3] * b[3] end
+local function cross(a, b) return { a[2] * b[3] - a[3] * b[2], a[3] * b[1] - a[1] * b[3], a[1] * b[2] - a[2] * b[1] } end
+local function norm(a)
+  local l = sqrt(dot(a, a))
+  return { a[1] / l, a[2] / l, a[3] / l }
+end
+
+-- 頂点（外接球の半径 1）
+local PHI = (1 + sqrt(5)) / 2
+local function vertices(k)
+  local v = {}
+  local function add(x, y, z) v[#v + 1] = { x, y, z } end
+  if k == 0 then
+    add(1, 1, 1) add(1, -1, -1) add(-1, 1, -1) add(-1, -1, 1)
+  elseif k == 1 then
+    for _, x in ipairs({ -1, 1 }) do for _, y in ipairs({ -1, 1 }) do for _, z in ipairs({ -1, 1 }) do add(x, y, z) end end end
+  elseif k == 2 then
+    add(1, 0, 0) add(-1, 0, 0) add(0, 1, 0) add(0, -1, 0) add(0, 0, 1) add(0, 0, -1)
+  elseif k == 3 then
+    for _, x in ipairs({ -1, 1 }) do for _, y in ipairs({ -1, 1 }) do for _, z in ipairs({ -1, 1 }) do add(x, y, z) end end end
+    for _, a in ipairs({ -1, 1 }) do
+      for _, b in ipairs({ -1, 1 }) do
+        add(0, a / PHI, b * PHI) add(a / PHI, b * PHI, 0) add(b * PHI, 0, a / PHI)
+      end
+    end
+  else
+    for _, a in ipairs({ -1, 1 }) do
+      for _, b in ipairs({ -1, 1 }) do
+        add(0, a, b * PHI) add(a, b * PHI, 0) add(b * PHI, 0, a)
+      end
+    end
+  end
+  for i = 1, #v do v[i] = norm(v[i]) end
+  return v
+end
+
+-- 面: 3 点の平面のうち、ほかの頂点がすべて内側にあるもの。面の上の頂点を、外から見て時計回り（外向きの法線の周りに右ねじと逆）に並べる。
+-- 頂点 0 は面の中でいちばん上（Y が小さい）のもの。番号は上の面から螺旋の順に、向かい合う面の和が「面の数 + 1」になるよう振る
+local function build(k)
+  local V = vertices(k)
+  local nv = #V
+  local faces, seen = {}, {}
+  for i = 1, nv - 2 do
+    for j = i + 1, nv - 1 do
+      for l = j + 1, nv do
+        local n = cross(sub(V[j], V[i]), sub(V[l], V[i]))
+        if dot(n, n) > 1e-12 then
+          n = norm(n)
+          local d = dot(n, V[i])
+          if d < 0 then n = { -n[1], -n[2], -n[3] }; d = -d end
+          local ok, on = true, {}
+          for m = 1, nv do
+            local e = dot(n, V[m]) - d
+            if e > 1e-6 then ok = false break end
+            if e > -1e-6 then on[#on + 1] = m end
+          end
+          if ok and d > 1e-6 then
+            local key = table.concat(on, ",")
+            if not seen[key] then
+              seen[key] = true
+              faces[#faces + 1] = { idx = on, n = n }
+            end
+          end
+        end
+      end
+    end
+  end
+  for _, f in ipairs(faces) do
+    local c = { 0, 0, 0 }
+    for _, m in ipairs(f.idx) do c = { c[1] + V[m][1], c[2] + V[m][2], c[3] + V[m][3] } end
+    c = { c[1] / #f.idx, c[2] / #f.idx, c[3] / #f.idx }
+    local e1 = norm(sub(V[f.idx[1]], c))
+    local e2 = cross(f.n, e1)
+    local list = {}
+    for _, m in ipairs(f.idx) do
+      local p = sub(V[m], c)
+      list[#list + 1] = { m = m, a = atan2(dot(p, e2), dot(p, e1)) }
+    end
+    table.sort(list, function(a, b) return a.a > b.a end)   -- 角度の大きい順 = 外から見て時計回り
+    -- 頂点 0 をいちばん上（Y が小さい。並べば Z が小さい・X が小さい）にする
+    local top = 1
+    for q = 2, #list do
+      local a, b = V[list[q].m], V[list[top].m]
+      if a[2] < b[2] - 1e-9 or (abs(a[2] - b[2]) <= 1e-9 and (a[3] < b[3] - 1e-9 or (abs(a[3] - b[3]) <= 1e-9 and a[1] < b[1]))) then top = q end
+    end
+    local pts = {}
+    for q = 0, #list - 1 do
+      local m = list[(top - 1 + q) % #list + 1].m
+      pts[#pts + 1] = V[m]
+    end
+    f.pts, f.c = pts, c
+  end
+  -- 番号: 上の面から（法線の Y の小さい順）、同じ高さは正面（−Z）から右回り
+  local function ang(n)
+    local a = atan2(n[1], -n[3])
+    if a < -1e-9 then a = a + 2 * math.pi end
+    return a
+  end
+  local order = {}
+  for i = 1, #faces do order[i] = i end
+  table.sort(order, function(a, b)
+    local na, nb = faces[a].n, faces[b].n
+    if abs(na[2] - nb[2]) > 1e-6 then return na[2] < nb[2] end
+    return ang(na) < ang(nb)
+  end)
+  local F = #faces
+  local next_no = 1
+  for _, i in ipairs(order) do
+    local f = faces[i]
+    if not f.no then
+      f.no = next_no
+      next_no = next_no + 1
+      if k ~= 0 then
+        for _, g in ipairs(faces) do
+          if not g.no and dot(g.n, f.n) < -1 + 1e-6 then
+            g.no = F + 1 - f.no
+          end
+        end
+      end
+    end
+  end
+  table.sort(faces, function(a, b) return a.no < b.no end)
+  return faces
+end
+
+local kind_i = math.max(0, math.min(4, math.floor(kind + 0.5)))
+local faces = G.shapes[kind_i]
+if faces == nil then
+  faces = build(kind_i)
+  G.shapes[kind_i] = faces
+end
+local R = size / 2
+
+-- 面の平面の 2D 座標（右・上）。上は「頂点 0」（四角形は辺 0 の中点）の向き。外から見て鏡像にならない向きに右を取る
+local function frame(f)
+  local up
+  if #f.pts == 4 then
+    local a, b = f.pts[1], f.pts[2]
+    up = norm(sub({ (a[1] + b[1]) / 2, (a[2] + b[2]) / 2, (a[3] + b[3]) / 2 }, f.c))
+  else
+    up = norm(sub(f.pts[1], f.c))
+  end
+  local right = cross(up, f.n)
+  return right, up
+end
+
+-- 面の頂点の UV（0〜1）。iw・ih は画像（分割なら 1 マス）の大きさ。切り抜く = 多角形の外接の正方形を画像の中央の正方形へ、
+-- 全体を入れる = 画像の全体が多角形の内側に入るように縮める（外は透明）
+local rot = math.rad(img_rot)
+local cr, sr = math.cos(rot), math.sin(rot)
+local function face_uv(f, iw, ih, whole)
+  local right, up = frame(f)
+  local st = {}
+  for i, p in ipairs(f.pts) do
+    local d = sub(p, f.c)
+    local s, t = dot(d, right), dot(d, up)
+    st[i] = { s * cr + t * sr, -s * sr + t * cr }
+  end
+  local uv = {}
+  if whole then
+    local k = math.huge
+    for i = 1, #st do
+      local a, b = st[i], st[i % #st + 1]
+      local ex, ey = b[1] - a[1], b[2] - a[2]
+      local l = sqrt(ex * ex + ey * ey)
+      local nx, ny = ey / l, -ex / l
+      local r = abs(a[1] * nx + a[2] * ny)
+      k = math.min(k, r / (abs(nx) * iw / 2 + abs(ny) * ih / 2))
+    end
+    for i = 1, #st do uv[i] = { 0.5 + st[i][1] / (k * iw), 0.5 - st[i][2] / (k * ih) } end
+  else
+    local L = 0
+    for i = 1, #st do L = math.max(L, abs(st[i][1]), abs(st[i][2])) end
+    L = 2 * L
+    local sq = math.min(iw, ih)
+    for i = 1, #st do uv[i] = { 0.5 + st[i][1] / L * sq / iw, 0.5 - st[i][2] / L * sq / ih } end
+  end
+  return uv
+end
+
+-- 面を三角形の扇に分けて頂点リストへ足す（外から見て時計回りのまま）。uv が無ければ色 col（乗算済み）
+local function push_face(list, f, uv, col)
+  for i = 2, #f.pts - 1 do
+    for _, q in ipairs({ 1, i, i + 1 }) do
+      local p = f.pts[q]
+      if uv then
+        list[#list + 1] = { p[1] * R, p[2] * R, p[3] * R, uv[q][1], uv[q][2] }
+      else
+        list[#list + 1] = { p[1] * R, p[2] * R, p[3] * R, col[1], col[2], col[3], 1 }
+      end
+    end
+  end
+end
+
+-- 色相を回す色空間。HSV は v1.00 と同じ本体の HSV()（8bit に丸める）。LCh・Oklch は面の色の明るさと C を保って
+-- 色相だけを回す（sRGB に無い色は、Oklch は明るさと色相を保って C を下げ、LCh は切り詰める。EffectUtils_ColorSpace.hue_shift）
+local space_i = math.floor(hue_space + 0.5)
+local cs
+if space_i ~= 3 then
+  local okc, m = pcall(require, "EffectUtils_ColorSpace")
+  if okc and m then
+    cs = m
+  else
+    warn_once("colorspace", "色空間の計算に EffectUtils_ColorSpace.lua が要ります（Script/ に置いてください）。HSV で回します")
+  end
+end
+
+local function face_color(i)
+  if cs then
+    local r, g, b = cs.unpack(face_col or 0x4f8fd0)
+    r, g, b = cs.hue_shift(r, g, b, hue_step * (i - 1) / 360, space_i)
+    return { r, g, b }
+  end
+  local h, s, v = HSV(face_col or 0x4f8fd0)
+  local r, g, b = RGB(HSV((h + hue_step * (i - 1)) % 360, s, v))
+  return { r / 255, g / 255, b / 255 }
+end
+
+obj.setoption("culling", (cull == 1) and 1 or 0)
+local whole = (fit == 1)
+local SAMPLER = whole and "clip" or "clamp"
+local DOT = math.floor((tonumber(interp) or 0) + 0.5) == 1
+obj.setoption("sampler", DOT and "dot" or SAMPLER)
+
+-- 補間なし: uv を [u0, u1] x [v0, v1]（0〜1。画像か分割の 1 マス）の端の画素の内側へ 1/32 px 寄せる。
+-- 全体を入れる（crop が false）は外を透明に読むので寄せない
+local function inset(uv, u0, v0, u1, v1, crop)
+  if not DOT or not crop then return uv end
+  local eu, ev = (1 / 32) / obj.w, (1 / 32) / obj.h
+  for q = 1, #uv do
+    uv[q] = { math.min(math.max(uv[q][1], u0 + eu), u1 - eu), math.min(math.max(uv[q][2], v0 + ev), v1 - ev) }
+  end
+  return uv
+end
+
+local function draw_color_faces()
+  local list = {}
+  for i, f in ipairs(faces) do push_face(list, f, nil, face_color(i)) end
+  obj.drawpoly(list, 3)
+end
+
+local srci = math.floor(src + 0.5)
+if srci == 0 then
+  draw_color_faces()
+elseif srci == 1 or srci == 2 then
+  if img ~= nil and img ~= "" and obj.load("image", img) and obj.w > 0 and obj.h > 0 then
+    local list = {}
+    local tx = (srci == 2) and math.max(1, math.floor(tile_x + 0.5)) or 1
+    local ty = (srci == 2) and math.max(1, math.floor(tile_y + 0.5)) or 1
+    for i, f in ipairs(faces) do
+      local uv
+      if srci == 2 then
+        -- 分割した 1 マスに貼る（全体を入れるは隣のマスまで見えてしまうので、分割では切り抜く）
+        uv = face_uv(f, obj.w / tx, obj.h / ty, false)
+        local cell = (i - 1) % (tx * ty)
+        local col, row = cell % tx, math.floor(cell / tx)
+        for q = 1, #uv do uv[q] = { (col + uv[q][1]) / tx, (row + uv[q][2]) / ty } end
+        uv = inset(uv, col / tx, row / ty, (col + 1) / tx, (row + 1) / ty, true)
+      else
+        uv = inset(face_uv(f, obj.w, obj.h, whole), 0, 0, 1, 1, not whole)
+      end
+      push_face(list, f, uv)
+    end
+    obj.drawpoly(list, 3)
+  else
+    warn_once("img:" .. tostring(img), "画像を読めません: " .. tostring(img))
+    draw_color_faces()
+  end
+elseif srci == 3 then
+  local files = {}
+  local okp, P = pcall(require, "Particle_H")
+  if okp and P and P.list_dir then
+    files = P.list_dir(dir, { png = true, jpg = true, jpeg = true, bmp = true, gif = true, webp = true, tif = true, tiff = true })
+  else
+    warn_once("particle", "フォルダの一覧に Particle_H.lua が要ります（Script/ に置いてください）")
+  end
+  if #files == 0 then
+    warn_once("dir:" .. tostring(dir), "フォルダに画像がありません: " .. tostring(dir))
+    draw_color_faces()
+  else
+    for i, f in ipairs(faces) do
+      local list = {}
+      local path = files[(i - 1) % #files + 1]
+      if obj.load("image", path) and obj.w > 0 and obj.h > 0 then
+        push_face(list, f, inset(face_uv(f, obj.w, obj.h, whole), 0, 0, 1, 1, not whole))
+      else
+        push_face(list, f, nil, face_color(i))
+      end
+      obj.drawpoly(list, 3)
+    end
+  end
+else
+  local base = math.max(1, math.floor(layer0 + 0.5))
+  for i, f in ipairs(faces) do
+    local list = {}
+    local n = base + i - 1
+    -- 自分のレイヤーは読まない（v1.11。読むと自分の描画の中でまた自分を読み、本体の Lua の入れ子の上限で例外になる）
+    if n == obj.layer then
+      warn_once("self:" .. n, "面の素材のレイヤーに自分のレイヤー（" .. n .. "）が入っています。その面は色で塗ります")
+    end
+    if n ~= obj.layer and obj.load("layer", n, true) and obj.w > 0 and obj.h > 0 then
+      push_face(list, f, inset(face_uv(f, obj.w, obj.h, whole), 0, 0, 1, 1, not whole))
+    else
+      push_face(list, f, nil, face_color(i))
+    end
+    obj.drawpoly(list, 3)
+  end
+end
+
+-- 補間なしは面を描き終えたので、辺と面の番号は v1.11 と同じサンプラーで描く
+if DOT then obj.setoption("sampler", SAMPLER) end
+
+-- 辺: 各面の縁から内側へ太さぶんの帯（面からわずかに浮かせる）
+local lift = R * 0.002
+if edge_w > 0 then
+  local er, eg, eb = RGB(edge_col)
+  local col = { er / 255, eg / 255, eb / 255 }
+  local list = {}
+  for _, f in ipairs(faces) do
+    local c = f.c
+    local d0 = sub(f.pts[1], c)
+    local d1 = sub(f.pts[2], c)
+    local mid = { (d0[1] + d1[1]) / 2, (d0[2] + d1[2]) / 2, (d0[3] + d1[3]) / 2 }
+    local rin = sqrt(dot(mid, mid)) * R
+    local k = 1 - math.min(edge_w, rin) / rin
+    local function pt(p, s)
+      return { (c[1] + (p[1] - c[1]) * s) * R + f.n[1] * lift, (c[2] + (p[2] - c[2]) * s) * R + f.n[2] * lift, (c[3] + (p[3] - c[3]) * s) * R + f.n[3] * lift }
+    end
+    for i = 1, #f.pts do
+      local a, b = f.pts[i], f.pts[i % #f.pts + 1]
+      local A, B, B2, A2 = pt(a, 1), pt(b, 1), pt(b, k), pt(a, k)
+      for _, p in ipairs({ A, B, B2, A, B2, A2 }) do
+        list[#list + 1] = { p[1], p[2], p[3], col[1], col[2], col[3], 1 }
+      end
+    end
+  end
+  obj.drawpoly(list, 3)
+end
+
+-- 面の番号（素材の割り当ての確認用）
+if show_no == 1 then
+  for i, f in ipairs(faces) do
+    local d0 = sub(f.pts[1], f.c)
+    local d1 = sub(f.pts[2], f.c)
+    local mid = { (d0[1] + d1[1]) / 2, (d0[2] + d1[2]) / 2, (d0[3] + d1[3]) / 2 }
+    local rin = sqrt(dot(mid, mid)) * R
+    obj.setfont("MS UI Gothic", math.max(8, rin * 0.9), 3, 0xffffff, 0x000000)
+    obj.load("text", tostring(f.no))
+    if obj.w > 0 and obj.h > 0 then
+      local right, up = frame(f)
+      local hh = rin * 0.9
+      local hw = hh * obj.w / obj.h
+      local c = { f.c[1] * R + f.n[1] * lift * 4, f.c[2] * R + f.n[2] * lift * 4, f.c[3] * R + f.n[3] * lift * 4 }
+      local function q(s, t, u, v)
+        return { c[1] + right[1] * s + up[1] * t, c[2] + right[2] * s + up[2] * t, c[3] + right[3] * s + up[3] * t, u, v }
+      end
+      -- 外から見て時計回り（左上 → 右上 → 右下 → 左下）
+      obj.drawpoly({ q(-hw / 2, hh / 2, 0, 0), q(hw / 2, hh / 2, 1, 0), q(hw / 2, -hh / 2, 1, 1), q(-hw / 2, -hh / 2, 0, 1) }, 4)
+    end
+  end
+end
+
+-- 描き終えたらサンプラーを既定に戻す（v1.20）
+obj.setoption("sampler")

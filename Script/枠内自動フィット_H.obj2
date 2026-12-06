@@ -1,4 +1,4 @@
---information:枠内自動フィット_H v1.20 by HexBrowns
+--information:枠内自動フィット_H v1.20.1 by HexBrowns
 --label:HexScript
 --object
 
@@ -37,8 +37,8 @@
 --group
 
 --group:体裁
---color@text_color:文字色,0xffffff
---color@edge_color:影・縁色,0x000000
+--color@text_color:文字色,0x000000
+--color@edge_color:影・縁色,0xffffff
 --select@font_type:文字装飾=0,標準文字=0,影付き文字=1,影付き文字(薄)=2,縁取り文字=3,縁取り文字(細)=4,縁取り文字(太)=5,縁取り文字(角)=6
 --check@bold:太字,0
 --check@italic:斜体,0
@@ -55,7 +55,7 @@
 --
 -- --object について: lua.txt に記載は無く、.obj2 全 99 件のうち 35 件が使い
 -- 64 件が使っていない（@Basic_S.obj2 / @Path_S.obj2 は使わない側）。
--- ただし自作で動作実績のある @ローポリ背景.obj2 と カウントアップ_H.obj2 は
+-- ただし自作で動作実績のある @ローポリ背景_H.obj2 と カウントアップ_H.obj2 は
 -- どちらも付けているので、動くと分かっている側に揃えて付けてある。
 
 -- 反復回数の上限。単調性が崩れても必ずここで止まる。

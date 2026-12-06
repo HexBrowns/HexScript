@@ -1,7 +1,7 @@
 --[[
 EffectUtils_Lowpoly.lua
 
-ローポリ系スクリプト（@ローポリ化.anm2 / @ローポリ背景.obj2）の共有モジュール。
+ローポリ系スクリプト（@ローポリ化_H.anm2 / @ローポリ背景_H.obj2）の共有モジュール。
 
 @通常 セクション向け:
   ジッター格子の点生成 → Bowyer-Watson Delaunay → cbuffer バッチ詰め。
@@ -681,7 +681,7 @@ end
 -- cbuffer 詰め ------------------------------------------------------------
 
 --- 三角形レコード。payload_fn(i, tri, p0, p1, p2) は 4 つの float を返す。
---- @ローポリ背景 は r,g,b,a、@ローポリ化 は hue_off,sat_off,val_off,0 を入れる。
+--- @ローポリ背景_H は r,g,b,a、@ローポリ化_H は hue_off,sat_off,val_off,0 を入れる。
 function EffectUtils_Lowpoly.build_tri_records(points, tris, payload_fn)
   local recs = {}
   for i = 1, #tris do

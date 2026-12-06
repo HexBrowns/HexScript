@@ -4,7 +4,8 @@ Copyright (c) 2026 HexBrowns
 
 色と階調_H - 減色・網点・トーンマッピングの癖を演出に使うフィルタ効果
 
-  ディザ       : 減色の段数とディザの方式（Bayer / ブルーノイズ風 / 誤差拡散）、点の大きさ、パレット、透明度ディザ
+  ディザ       : 減色の段数とディザの方式（Bayer / ブルーノイズ風 / 誤差拡散）、点の大きさ、パレット、透明度ディザ、模様の動き
+  パレットディザ : 色リストの色だけで元の色合いを残すディザ。模様（Bayer / ブルーノイズ風 / 網点）をコマ単位で動かす
   版ずれ網点   : CMYK 4 版の AM スクリーン。版ごとの網角度・網の間隔・版ずれ・紙の色・網点の形
   白飛び       : 露出（EV）で持ち上げた明るさを、トーンマッピングの方式で表示域に戻す
   彩度圧縮     : 鮮やかすぎる色だけを、圧縮の開始から上限へなめらかに寄せる（淡い色は変えない）
@@ -14,16 +15,16 @@ Copyright (c) 2026 HexBrowns
 ]]
 
 @ディザ
---information:ディザ@色と階調_H v1.01 by HexBrowns
+--information:ディザ@色と階調_H v1.02.0 by HexBrowns
 --label:HexScript
 --filter
 --group:減色
 --select@method:方式=0,Bayer2x2=0,Bayer4x4=1,Bayer8x8=2,ブルーノイズ風=3,誤差拡散=4
 --track@levels:段数,2,32,4,1
 --select@palette:パレット=1,白黒=0,RGB各段=1,2色指定=2
---color@col1:暗部の色,0x0f380f
+--color@col1:暗部の色,0x000000
 --hide@col1:palette~=2
---color@col2:明部の色,0x9bbc0f
+--color@col2:明部の色,0xffffff
 --hide@col2:palette~=2
 --track@dot_size:点の大きさ,1,64,1,1
 --track@strength:ディザの強さ,0,100,100,0.1
@@ -33,6 +34,22 @@ Copyright (c) 2026 HexBrowns
 --check@alpha_dither:透明度にも掛ける,0
 --track@dissolve:消え具合,0,100,0,0.1
 --hide@dissolve:alpha_dither==0
+--group
+--group:模様の動き
+--select@anim_mode:模様の動かし方=1,止める=0,原点をずらす=1,しきい値の巡回=2,シードを変える=3
+--hide@anim_mode:animate==0
+--track@anim_interval:更新の間隔(f),1,8,1,1
+--hide@anim_interval:animate==0
+--hide@anim_interval:anim_mode==0
+--track@cycle_step:巡回の幅,1,32,1,1
+--hide@cycle_step:animate==0
+--hide@cycle_step:anim_mode~=2
+--track@anim_period:周期(回),0,256,0,1,無限
+--hide@anim_period:animate==0
+--hide@anim_period:anim_mode==0
+--track@seed:シード,0,9999,0,1
+--hide@seed:animate==0
+--hide@seed:anim_mode~=3
 --group
 -- 段数はチャンネルごとの段数（2 なら 0 と 1 だけ）。誤差拡散は 8 行ずつの帯を 1 スレッドが蛇行走査する
 -- Floyd–Steinberg（帯の境目では誤差を下へ送らない）。点の大きさが 2 以上なら点の格子で計算して拡大する。
@@ -53,6 +70,8 @@ cbuffer P : register(b0) {
     float palette;    // 14  0 白黒 1 RGB各段 2 2色指定
     float alpha_on;   // 15
     float dissolve;   // 16  0-1
+    float thr_shift;  // 17  しきい値の巡回の位相（0 以上 1 未満）
+    float orient;     // 18  Bayer の向き 0-7（bit0 x 反転 / bit1 y 反転 / bit2 転置）
 };
 float4 ps_ckh_dither(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target {
     float c = max(cell, 1.0);
@@ -76,6 +95,20 @@ float4 ps_ckh_dither(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
 
     // しきい値 m（0〜1）。Bayer は (x xor y, y) のビットを交互に並べた式（n = 2^k）
     uint2 pp = uint2(cidx + pat_off);
+    // 向き（シードを変える）: タイルの中の下位ビットを反転し、x と y を入れ替える
+    if (orient > 0.5 && method < 2.5) {
+        uint ori = (uint)(orient + 0.5);
+        uint low = (1u << ((uint)(method + 0.5) + 1u)) - 1u;
+        if ((ori & 1u) != 0u) {
+            pp.x = pp.x ^ low;
+        }
+        if ((ori & 2u) != 0u) {
+            pp.y = pp.y ^ low;
+        }
+        if ((ori & 4u) != 0u) {
+            pp = pp.yx;
+        }
+    }
     float m = 0.5;
     if (method < 2.5) {
         uint k = (uint)(method + 0.5) + 1;
@@ -91,6 +124,9 @@ float4 ps_ckh_dither(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target
         // interleaved gradient noise（Jimenez 2014）。低差異の疑似ブルーノイズ
         float2 fp = float2(pp);
         m = frac(52.9829189 * frac(dot(fp, float2(0.06711056, 0.00583715))));
+    }
+    if (thr_shift > 0) {
+        m = frac(m + thr_shift);
     }
     float d = 0.5 + strength * (m - 0.5);
     float nl = max(levels - 1.0, 1.0);
@@ -124,6 +160,8 @@ cbuffer P : register(b0) {
     float palette;
     float alpha_on;
     float dissolve;
+    float thr_shift;
+    float orient;
 };
 // 正本: ps_ckh_dither の点の平均とパレットの値（変更時は両方を直す）。出力はストレートの値（作業用）
 float4 ps_ckh_dither_prep(float4 pos : SV_Position) : SV_Target {
@@ -158,6 +196,8 @@ cbuffer P : register(b0) {
     float palette;
     float alpha_on;
     float dissolve;
+    float thr_shift;
+    float orient;
 };
 // 1 スレッドが 4 行の帯を受け持ち、行ごとに向きを変えて（蛇行走査）Floyd–Steinberg で誤差を送る。
 // 誤差は同じ帯の中だけで送る（帯どうしは並列に走るので、境目を越えて書くと結果が決まらなくなる）。
@@ -233,6 +273,8 @@ cbuffer P : register(b0) {
     float palette;
     float alpha_on;
     float dissolve;
+    float thr_shift;
+    float orient;
 };
 float4 ps_ckh_dither_out(float4 pos : SV_Position) : SV_Target {
     float c = max(cell, 1.0);
@@ -254,12 +296,32 @@ local lv = math.max(2, math.min(32, math.floor(levels + 0.5)))
 local cell = math.max(1, math.floor(dot_size + 0.5))
 local r1, g1, b1 = RGB(col1)
 local r2, g2, b2 = RGB(col2)
--- 模様を毎フレーム変える: R2 列（低差異列）でフレームごとに模様の原点をずらす。フレーム番号だけで決まる
-local ox, oy = 0, 0
-if animate == 1 then
-  local f = obj.frame
-  ox = math.floor(((f * 0.7548776662466927) % 1) * 64)
-  oy = math.floor(((f * 0.5698402909980532) % 1) * 64)
+-- 模様の動き: 更新の番号 u（フレーム番号を更新の間隔で割った番号。周期があれば割った余り）だけで模様を決める
+local ox, oy, shift, orient = 0, 0, 0, 0
+if animate == 1 and anim_mode ~= 0 then
+  local u = math.floor(obj.frame / math.max(1, math.floor(anim_interval)))
+  local period = math.floor(anim_period)
+  if period > 0 then u = u % period end
+  local mode = anim_mode
+  -- 誤差拡散にはしきい値が無いので、巡回は原点をずらすと同じにする
+  if mode == 2 and method == 4 then mode = 1 end
+  if mode == 1 then
+    -- R2 列（低差異列）で模様の原点をずらす
+    ox = math.floor(((u * 0.7548776662466927) % 1) * 64)
+    oy = math.floor(((u * 0.5698402909980532) % 1) * 64)
+  elseif mode == 2 then
+    -- しきい値を 1/n2 の整数倍だけ巡回させる（n2 は Bayer2x2 が 4、4x4 が 16、ほかは 64）
+    local n2 = (method == 0) and 4 or (method == 1) and 16 or 64
+    shift = ((u * math.floor(cycle_step)) % n2) / n2
+  elseif mode == 3 then
+    -- ずらしと向きを乱数で選ぶ（負の種はどのオブジェクトでも同じ列。値ごとに種を分ける）。
+    -- Bayer はタイルの中のずらしと 8 通りの向き。ほかは 0〜4095 のずらし（誤差拡散では行頭の揺らぎの種になる）
+    local s0 = -(math.floor(seed) + 1)
+    local last = (method <= 2) and (2 ^ (method + 1) - 1) or 4095
+    ox = obj.rand(0, last, s0, u)
+    oy = obj.rand(0, last, s0 - 10000, u)
+    if method <= 2 then orient = obj.rand(0, 7, s0 - 20000, u) end
+  end
 end
 local alpha_on = (alpha_dither == 1) and 1 or 0
 local dis = (alpha_on == 1) and (dissolve / 100) or 0
@@ -268,7 +330,7 @@ local K = {
   r2 / 255, g2 / 255, b2 / 255, method,
   W, H, ox, oy,
   cell, strength / 100, palette, alpha_on,
-  dis,
+  dis, shift, orient,
 }
 
 if method == 4 then
@@ -285,15 +347,333 @@ else
   obj.pixelshader("ps_ckh_dither", "object", {"object"}, K, "copy", "clamp")
 end
 
+@パレットディザ
+--information:パレットディザ@色と階調_H v1.0.0 by HexBrowns
+--label:HexScript
+--filter
+--require:2011900
+--track@mix:ミックス,0,100,100,0.1
+--group:パレット
+--colorlist@colors:色,0x000000|0xffffff,16
+--group
+--group:ディザ
+--select@pattern:模様=1,Bayer4x4=0,Bayer8x8=1,ブルーノイズ風=2,網点=3
+--select@cand_n:候補の数=16,4=4,8=8,16=16
+--select@metric:色差=0,Oklab=0,リニアRGB=1
+--track@dot_size:点の大きさ,1,64,2,1
+--track@strength:ディザの強さ,0,100,100,0.1
+--group
+--group:模様の動き
+--select@anim_mode:模様の動かし方=2,止める=0,原点をずらす=1,しきい値の巡回=2,シードを変える=3
+--track@anim_interval:更新の間隔(f),1,8,3,1
+--hide@anim_interval:anim_mode==0
+--track@cycle_step:巡回の幅,1,32,1,1
+--hide@cycle_step:anim_mode~=2
+--track@anim_period:周期(回),0,256,0,1,無限
+--hide@anim_period:anim_mode==0
+--track@seed:シード,0,9999,0,1
+--hide@seed:anim_mode~=3
+--group
+--group:透明度ディザ
+--check@alpha_dither:透明度にも掛ける,0
+--track@dissolve:消え具合,0,100,0,0.1
+--hide@dissolve:alpha_dither==0
+--group
+-- 点の色をリニア RGB にして、色リストの色から候補を作る（誤差をためるパターンディザ。Thomas Knoll の考え方、
+-- 米国特許 6606166 は失効済み）。候補を明るさ順に数え、模様のしきい値で 1 色を選ぶ。出す色は色リストの色だけ。
+-- 模様はオブジェクトの画像に貼り付く（画面に固定しない）。
+
+--[[pixelshader@ps_ckh_paldither:
+Texture2D src : register(t0);
+SamplerState smp : register(s0);
+cbuffer P : register(b0) {
+    float4 pal_srgb[16];  // 0-63    明るさ順の色。rgb、w は未使用
+    float4 pal_lin[16];   // 64-127  リニア RGB
+    float4 pal_lab[16];   // 128-191 Oklab
+    float2 img_size;      // 192-193
+    float2 pat_off;       // 194-195 模様のずらし（点の格子の単位。0 以上の整数）
+    float cell;           // 196 点の大きさ px
+    float gain;           // 197 ディザの強さ 0-1
+    float mix_amt;        // 198 ミックス 0-1
+    float ncol;           // 199 色の数 1-16
+    float ncand;          // 200 候補の数 4 / 8 / 16
+    float pattern;        // 201 0 Bayer4x4 1 Bayer8x8 2 ブルーノイズ風 3 網点
+    float metric;         // 202 0 Oklab 1 リニアRGB
+    float thr_shift;      // 203 しきい値の巡回の位相（0 以上 1 未満）
+    float orient;         // 204 向き 0-7（bit0 x 反転 / bit1 y 反転 / bit2 転置）
+    float alpha_on;       // 205
+    float dissolve;       // 206 0-1
+};
+
+// 網点の順位表（8x8 の集中型。中心から外へ点が育つ。行が y、列が x）
+static const uint ckh_pd_screen[64] = {
+    60, 53, 41, 33, 34, 42, 54, 61,
+    52, 48, 25, 17, 18, 26, 49, 55,
+    40, 24, 12,  5,  6, 13, 27, 43,
+    32, 16,  4,  0,  1,  7, 19, 35,
+    39, 23, 11,  3,  2,  8, 20, 36,
+    47, 31, 15, 10,  9, 14, 28, 44,
+    59, 51, 30, 22, 21, 29, 50, 56,
+    63, 58, 46, 38, 37, 45, 57, 62
+};
+
+// sRGB の符号値 → リニア（IEC 61966-2-1 の区分式）
+float3 ckh_pd_dec(float3 e) {
+    float3 lo = e / 12.92;
+    float3 hi = pow(max((e + 0.055) / 1.055, 0.0), 2.4);
+    return float3(e.r <= 0.04045 ? lo.r : hi.r, e.g <= 0.04045 ? lo.g : hi.g, e.b <= 0.04045 ? lo.b : hi.b);
+}
+
+float3 ckh_pd_enc(float3 y) {
+    float3 lo = y * 12.92;
+    float3 hi = 1.055 * pow(max(y, 0.0), 1.0 / 2.4) - 0.055;
+    return float3(y.r <= 0.0031308 ? lo.r : hi.r, y.g <= 0.0031308 ? lo.g : hi.g, y.b <= 0.0031308 ? lo.b : hi.b);
+}
+
+// リニア RGB → Oklab（Ottosson。係数は モザイク_H の cs_linear_to_oklab と同じ）。
+// 入力の負の値は 0 に切ってから写す（切らないと候補の色が散り、粒が荒くなる。仕様書 5.4）
+float3 ckh_pd_lab(float3 c) {
+    float3 cp = max(c, 0.0);
+    float3 lms = float3(
+        dot(cp, float3(0.4122214708, 0.5363325363, 0.0514459929)),
+        dot(cp, float3(0.2119034982, 0.6806995451, 0.1073969566)),
+        dot(cp, float3(0.0883024619, 0.2817188376, 0.6299787005)));
+    float3 r = pow(max(lms, 0.0), 1.0 / 3.0);
+    return float3(
+        dot(r, float3(0.2104542553, 0.7936177850, -0.0040720468)),
+        dot(r, float3(1.9779984951, -2.4285922050, 0.4505937099)),
+        dot(r, float3(0.0259040371, 0.7827717662, -0.8086757660)));
+}
+
+float4 ps_ckh_paldither(float4 pos : SV_Position, float2 uv : TEXCOORD) : SV_Target {
+    float c = max(cell, 1.0);
+    float2 cidx = floor(pos.xy / c);
+    float4 own = src.Load(int3(int2(pos.xy), 0));
+    float3 own_lin = (own.a > 0.00001) ? ckh_pd_dec(saturate(own.rgb / own.a)) : float3(0, 0, 0);
+    // 点の色: 点の中を 4x4 で標本し、乗算を外してリニアに直し、透明度の重みで平均する
+    float3 col = own_lin;
+    float avg_a = own.a;
+    if (c > 1.5) {
+        float3 sum = float3(0, 0, 0);
+        float asum = 0.0;
+        [loop] for (int j = 0; j < 4; ++j) {
+            [loop] for (int i = 0; i < 4; ++i) {
+                float2 sp = (cidx + (float2(i, j) + 0.5) / 4.0) * c;
+                float4 tap = src.SampleLevel(smp, sp / img_size, 0);
+                if (tap.a > 0.00001) {
+                    sum += ckh_pd_dec(saturate(tap.rgb / tap.a)) * tap.a;
+                    asum += tap.a;
+                }
+            }
+        }
+        col = (asum > 0.00001) ? sum / asum : float3(0, 0, 0);
+        avg_a = asum / 16.0;
+    }
+
+    // しきい値 m（0 以上 1 未満）。Bayer と網点は向き（タイルの中の下位ビットの反転と、x と y の入れ替え）を掛ける
+    uint2 pp = uint2(cidx + pat_off);
+    float m = 0.5;
+    if (pattern > 1.5 && pattern < 2.5) {
+        // interleaved gradient noise（Jimenez 2014）。低差異の疑似ブルーノイズ
+        float2 fp = float2(pp);
+        m = frac(52.9829189 * frac(dot(fp, float2(0.06711056, 0.00583715))));
+    } else {
+        uint k = (pattern < 0.5) ? 2u : 3u;
+        uint n = 1u << k;
+        uint ori = (uint)(orient + 0.5);
+        if ((ori & 1u) != 0u) {
+            pp.x = pp.x ^ (n - 1u);
+        }
+        if ((ori & 2u) != 0u) {
+            pp.y = pp.y ^ (n - 1u);
+        }
+        if ((ori & 4u) != 0u) {
+            pp = pp.yx;
+        }
+        if (pattern < 1.5) {
+            uint xy = pp.x ^ pp.y;
+            uint bv = 0;
+            [loop] for (uint b = 0; b < k; ++b) {
+                uint sh = 2u * (k - 1u - b);
+                bv += (((xy >> b) & 1u) * 2u + ((pp.y >> b) & 1u)) << sh;
+            }
+            m = ((float)bv + 0.5) / (float)(n * n);
+        } else {
+            m = ((float)ckh_pd_screen[(pp.y & 7u) * 8u + (pp.x & 7u)] + 0.5) / 64.0;
+        }
+    }
+    if (thr_shift > 0) {
+        m = frac(m + thr_shift);
+    }
+
+    // 候補を作る: 入力 + たまった誤差 × ディザの強さ に最も近い色を足し、入力との差をためる。色ごとの数だけを持つ
+    int np = clamp((int)(ncol + 0.5), 1, 16);
+    int nc = clamp((int)(ncand + 0.5), 1, 16);
+    float3 err = float3(0, 0, 0);
+    float4 cnt0 = float4(0, 0, 0, 0);
+    float4 cnt1 = float4(0, 0, 0, 0);
+    float4 cnt2 = float4(0, 0, 0, 0);
+    float4 cnt3 = float4(0, 0, 0, 0);
+    [loop] for (int i = 0; i < nc; ++i) {
+        float3 want = col + gain * err;
+        float3 probe = want;
+        if (metric < 0.5) {
+            probe = ckh_pd_lab(want);
+        }
+        int best = 0;
+        float best_d = 1e30;
+        [loop] for (int p = 0; p < np; ++p) {
+            float3 other = (metric < 0.5) ? pal_lab[p].rgb : pal_lin[p].rgb;
+            float3 df = probe - other;
+            float dd = dot(df, df);
+            if (dd < best_d) {
+                best_d = dd;
+                best = p;
+            }
+        }
+        float bf = (float)best;
+        cnt0 += 1.0 - step(0.5, abs(float4(0, 1, 2, 3) - bf));
+        cnt1 += 1.0 - step(0.5, abs(float4(4, 5, 6, 7) - bf));
+        cnt2 += 1.0 - step(0.5, abs(float4(8, 9, 10, 11) - bf));
+        cnt3 += 1.0 - step(0.5, abs(float4(12, 13, 14, 15) - bf));
+        err += col - pal_lin[best].rgb;
+    }
+
+    // 明るさ順に数を足していき、合計が idx を超えた最初の色を出す
+    float idx = min(floor(m * (float)nc), (float)(nc - 1));
+    float total = 0.0;
+    int pick = np - 1;
+    [loop] for (int q = 0; q < np; ++q) {
+        float qf = (float)q;
+        total += dot(cnt0, 1.0 - step(0.5, abs(float4(0, 1, 2, 3) - qf)))
+               + dot(cnt1, 1.0 - step(0.5, abs(float4(4, 5, 6, 7) - qf)))
+               + dot(cnt2, 1.0 - step(0.5, abs(float4(8, 9, 10, 11) - qf)))
+               + dot(cnt3, 1.0 - step(0.5, abs(float4(12, 13, 14, 15) - qf)));
+        if (total > idx + 0.5) {
+            pick = q;
+            break;
+        }
+    }
+
+    // 出す色は色リストの値そのもの。ミックスが 100 未満なら、その画素の元の色とリニアで混ぜる
+    float3 outc = pal_srgb[pick].rgb;
+    if (mix_amt < 1.0) {
+        outc = ckh_pd_enc(lerp(own_lin, pal_lin[pick].rgb, mix_amt));
+    }
+    float d = 0.5 + gain * (m - 0.5);
+    float a_out = own.a;
+    if (alpha_on > 0.5) {
+        float a_eff = avg_a * (1.0 - dissolve);
+        a_out = saturate(floor(a_eff + d));
+    }
+    if (a_out <= 0.0) {
+        return float4(0, 0, 0, 0);
+    }
+    return float4(outc * a_out, a_out);
+}
+]]
+
+if obj.w <= 0 or obj.h <= 0 then return end
+
+-- 色リスト（要素は colors[i].col）。先頭の 16 色まで
+local P = {}
+local clist = colors or {}
+for i = 1, #clist do
+  if clist[i] and clist[i].col and #P < 16 then P[#P + 1] = clist[i].col end
+end
+if #P == 0 or mix <= 0 then return end
+
+-- sRGB の符号値、リニア RGB、Oklab を作り、Oklab の明るさの順に並べる（同じ明るさは色リストの順）
+local function dec(e)
+  if e <= 0.04045 then return e / 12.92 end
+  return ((e + 0.055) / 1.055) ^ 2.4
+end
+local function cbrt(v)
+  if v < 0 then return -((-v) ^ (1 / 3)) end
+  return v ^ (1 / 3)
+end
+local list = {}
+for i = 1, #P do
+  local r, g, b = RGB(P[i])
+  r, g, b = r / 255, g / 255, b / 255
+  local lr, lg, lb = dec(r), dec(g), dec(b)
+  local l_ = cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb)
+  local m_ = cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb)
+  local s_ = cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb)
+  list[i] = {
+    no = i,
+    srgb = { r, g, b },
+    lin = { lr, lg, lb },
+    lab = {
+      0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+      1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+      0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_,
+    },
+  }
+end
+table.sort(list, function(a, b)
+  if a.lab[1] ~= b.lab[1] then return a.lab[1] < b.lab[1] end
+  return a.no < b.no
+end)
+
+-- 模様の動き: 更新の番号 u（フレーム番号を更新の間隔で割った番号。周期があれば割った余り）だけで模様を決める
+local ox, oy, shift, orient = 0, 0, 0, 0
+if anim_mode ~= 0 then
+  local u = math.floor(obj.frame / math.max(1, math.floor(anim_interval)))
+  local period = math.floor(anim_period)
+  if period > 0 then u = u % period end
+  if anim_mode == 1 then
+    -- R2 列（低差異列）で模様の原点をずらす
+    ox = math.floor(((u * 0.7548776662466927) % 1) * 64)
+    oy = math.floor(((u * 0.5698402909980532) % 1) * 64)
+  elseif anim_mode == 2 then
+    -- しきい値を 1/n2 の整数倍だけ巡回させる（n2 は Bayer4x4 が 16、ほかは 64）
+    local n2 = (pattern == 0) and 16 or 64
+    shift = ((u * math.floor(cycle_step)) % n2) / n2
+  else
+    -- ずらしと向きを乱数で選ぶ（負の種はどのオブジェクトでも同じ列。値ごとに種を分ける）。
+    -- Bayer と網点はタイルの中のずらしと 8 通りの向き。ブルーノイズ風は 0〜4095 のずらし
+    local s0 = -(math.floor(seed) + 1)
+    local tiled = pattern ~= 2
+    local last = tiled and ((pattern == 0) and 3 or 7) or 4095
+    ox = obj.rand(0, last, s0, u)
+    oy = obj.rand(0, last, s0 - 10000, u)
+    if tiled then orient = obj.rand(0, 7, s0 - 20000, u) end
+  end
+end
+
+-- 定数 207 個: 色（sRGB・リニア・Oklab を 16 色分の float4。使わない色と w は 0）の後に、ほかの値
+local K = {}
+for _, field in ipairs({ "srgb", "lin", "lab" }) do
+  for i = 1, 16 do
+    local e = list[i]
+    for j = 1, 3 do
+      K[#K + 1] = e and e[field][j] or 0
+    end
+    K[#K + 1] = 0
+  end
+end
+local alpha_on = (alpha_dither == 1) and 1 or 0
+local tail = {
+  obj.w, obj.h, ox, oy,
+  math.max(1, math.floor(dot_size + 0.5)), strength / 100, math.min(mix / 100, 1), #list,
+  cand_n, pattern, metric, shift,
+  orient, alpha_on, (alpha_on == 1) and (dissolve / 100) or 0,
+}
+for i = 1, #tail do
+  K[#K + 1] = tail[i]
+end
+obj.pixelshader("ps_ckh_paldither", "object", {"object"}, K, "copy", "clamp")
+
 @版ずれ網点
---information:版ずれ網点@色と階調_H v1.00 by HexBrowns
+--information:版ずれ網点@色と階調_H v1.00.1 by HexBrowns
 --label:HexScript
 --filter
 --group:網点
 --track@period:網の間隔,2,200,8,0.1
 --select@shape:網点の形=0,円=0,線=1
 --track@gcr:墨版の量,0,100,100,0.1
---color@paper:紙の色,0xf4efe2
+--color@paper:紙の色,0xffffff
 --group
 --group:網角度
 --track@ang_c:C版の角度,-180,180,15,0.1
